@@ -22,8 +22,17 @@ try:
     datas += collect_data_files("customtkinter")
 except Exception:
     pass
+# 浏览器 TLS 指纹（蓝奏分享页/直链的 CDN 校验）
+try:
+    datas += collect_data_files("curl_cffi")
+except Exception:
+    pass
 
 hiddenimports = collect_submodules("webview")
+try:
+    hiddenimports += collect_submodules("curl_cffi")
+except Exception:
+    pass
 hiddenimports += [
     "webview.platforms.edgechromium",
     "webview.platforms.winforms",

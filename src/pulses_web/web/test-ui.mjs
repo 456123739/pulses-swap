@@ -3,7 +3,7 @@ import fs from 'node:fs'
 import assert from 'node:assert'
 
 const state = {
-  revision: 7, version: '3.3.5', role: 'developer',
+  revision: 7, version: '3.3.6', role: 'developer',
   pack: { path: 'D:\\Games\\Minecraft\\PCL\\.minecraft\\versions\\1.20.1-Fabric', name: '1.20.1-Fabric', tacz: 'D:\\Games\\Minecraft\\PCL\\.minecraft\\versions\\1.20.1-Fabric\\tacz', loaded: true },
   presets: [
     { name: '默认枪包', version: 'v1.2.0', applied: true, count: 18, path: '', bound: true, pending: 0, extra: 0, needs_update: false, checked_at: 0, check_summary: '' },
@@ -96,6 +96,11 @@ await page.waitForTimeout(500)
 fs.mkdirSync('/tmp/web_shots_webui', { recursive: true })
 await page.screenshot({ path: '/tmp/web_shots_webui/01-home.png' })
 assert.equal(await page.locator('h1').innerText(), '枪包预设')
+const accents = await page.locator('.preset-row').evaluateAll((rows) => rows.map((row) => row.style.getPropertyValue('--preset-accent')))
+for (const accent of accents) {
+  const hue = Number((accent.match(/hsl\((\d+)/) || [])[1])
+  assert.ok(Number.isFinite(hue) && !(hue < 45 || hue > 330), `预设默认色落进红色区间: ${accent}`)
+}
 // 主操作必须足够大、在首屏内，且是页面最显眼的动作
 const primary = page.locator('.hero-primary')
 const primaryBox = await primary.boundingBox()
@@ -281,9 +286,22 @@ assert.equal(await page.locator('.modal-card').count(), 1, '批量上传缺少�
 await page.locator('.modal-card button.primary').click()
 await page.waitForTimeout(150)
 assert.equal(await page.evaluate(() => window.__autoMethod), 'online.publish.all')
+await page.evaluate(() => window.PS.push({ type: 'job.progress', jobId: 'j_auto', data: { percent: 42, message: '上传 beta.zip · 3.2 MB/s', current: 4200000, total: 10000000 } }))
+await page.waitForTimeout(220)
+assert.equal(await page.locator('.job-bar').count(), 1, '进度弹窗重复')
+assert.equal(await page.locator('.busy-toast').count(), 0, '旧进度弹窗仍在')
+const jobBox = await page.locator('.job-bar').boundingBox()
+await page.mouse.move(jobBox.x + 30, jobBox.y + 12)
+await page.mouse.down()
+await page.mouse.move(jobBox.x - 150, jobBox.y - 110, { steps: 6 })
+await page.mouse.up()
+await page.waitForTimeout(150)
+const movedBox = await page.locator('.job-bar').boundingBox()
+assert.ok(movedBox.x < jobBox.x - 40 && movedBox.y < jobBox.y - 30, '进度弹窗不可拖动')
 await page.evaluate(() => window.PS.push({ type: 'job.done', jobId: 'j_auto', data: { result: { message: '一键上传完成', state: null } } }))
 await page.waitForTimeout(120)
 assert.equal(await page.locator('.busy-toast').count(), 0)
+assert.equal(await page.locator('.job-bar').count(), 0, '任务结束后进度弹窗未消失')
 await page.setViewportSize({ width: 1280, height: 900 })
 await page.locator('.nav-item').nth(0).click()
 await page.waitForTimeout(1200)

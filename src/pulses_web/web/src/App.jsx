@@ -23,7 +23,9 @@ const SPRING_SNAP = { type: 'spring', stiffness: 620, damping: 38, mass: 0.6 }
 function presetAccent(name) {
   let hash = 0
   for (const ch of String(name || '')) hash = (hash * 131 + ch.codePointAt(0)) >>> 0
-  return `hsl(${hash % 360} 34% 52%)`
+  // 避开红/橙/黄区间：它们容易被误读成错误、警告状态
+  const safeHues = [158, 172, 188, 202, 216, 232, 248, 264, 282, 300]
+  return `hsl(${safeHues[hash % safeHues.length]} 32% 52%)`
 }
 
 const NAV = [
@@ -261,6 +263,11 @@ function Modal({ modal, onClose }) {
 
 function JobBar({ busy, onCancel }) {
   const rate = useRef({ t: 0, cur: 0, value: 0 })
+  const barRef = useRef(null)
+  const drag = useRef(null)
+  const [pos, setPos] = useState(null)
+  const [dragging, setDragging] = useState(false)
+
   useEffect(() => {
     if (!busy) { rate.current = { t: 0, cur: 0, value: 0 }; return }
     const now = performance.now()
@@ -275,13 +282,54 @@ function JobBar({ busy, onCancel }) {
       }
     }
   }, [busy?.current, busy?.updatedAt])
+
+  const clamp = (next) => {
+    const box = barRef.current?.getBoundingClientRect()
+    const w = box?.width || 320
+    const h = box?.height || 80
+    return {
+      x: Math.max(8, Math.min(window.innerWidth - w - 8, next.x)),
+      y: Math.max(8, Math.min(window.innerHeight - h - 8, next.y)),
+    }
+  }
+  useEffect(() => {
+    if (!pos) return undefined
+    const onResize = () => setPos((p) => (p ? clamp(p) : p))
+    window.addEventListener('resize', onResize)
+    return () => window.removeEventListener('resize', onResize)
+  }, [pos])
+
   if (!busy) return null
   const pct = Math.max(0, Math.min(100, Number(busy.progress) || 0))
   const speed = rate.current.value
   const speedText = speed > 0 ? `${(speed / 1048576).toFixed(1)} MB/s` : ''
+  const onPointerDown = (e) => {
+    if (e.target.closest('button')) return
+    const box = barRef.current.getBoundingClientRect()
+    drag.current = { dx: e.clientX - box.left, dy: e.clientY - box.top }
+    setDragging(true)
+    barRef.current.setPointerCapture?.(e.pointerId)
+  }
+  const onPointerMove = (e) => {
+    if (!drag.current) return
+    setPos(clamp({ x: e.clientX - drag.current.dx, y: e.clientY - drag.current.dy }))
+  }
+  const endDrag = (e) => {
+    if (!drag.current) return
+    drag.current = null
+    setDragging(false)
+    barRef.current.releasePointerCapture?.(e.pointerId)
+  }
   return (
-    <div className="job-bar" role="status" aria-live="polite">
-      <div className="job-bar-head"><strong>{busy.title || '处理中'}</strong><span>{Math.round(pct)}%</span></div>
+    <div ref={barRef} className={`job-bar ${dragging ? 'dragging' : ''}`}
+      role="status" aria-live="polite"
+      style={pos ? { left: pos.x, top: pos.y, right: 'auto', bottom: 'auto' } : undefined}
+      onPointerDown={onPointerDown} onPointerMove={onPointerMove}
+      onPointerUp={endDrag} onPointerCancel={endDrag}>
+      <div className="job-bar-head">
+        <span className="job-bar-grip" aria-hidden="true">⠿</span>
+        <strong>{busy.title || '处理中'}</strong><span>{Math.round(pct)}%</span>
+      </div>
       <div className={`job-bar-track ${busy.progress == null ? 'indeterminate' : ''}`}><i style={{ width: `${pct}%` }} /></div>
       <div className="job-bar-foot"><span className="job-bar-text">{busy.text || '准备中…'}</span>
         {speedText && <span className="job-bar-speed">{speedText}</span>}
@@ -1783,8 +1831,6 @@ export default function App() {
               startJob(method, params, title)
             }
           }} />
-          <AnimatePresence>{busy && <div className="busy-toast"><Progress value={busy.progress} text={busy.text || busy.title} />
-            <button className="btn small ghost cancel-job" disabled={!busy.jobId || !busy.cancelable} onClick={actions.cancelJob}>取消</button></div>}</AnimatePresence>
         </div>
         <footer className="statusbar">
           <span className={`status-dot ${snap.pack.loaded ? 'ready' : ''}`} />

@@ -1251,3 +1251,9 @@ h3 { font-size: 15px; font-weight: 600; }
 .op-name { text-align: left; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .op-time { color: var(--text-2); font-variant-numeric: tabular-nums; }
 .op-msg { color: var(--text-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* 进度条：唯一入口，可拖动；避免与旧 busy-toast 叠在一起 */
+.job-bar { touch-action: none; cursor: grab; user-select: none; }
+.job-bar.dragging { cursor: grabbing; box-shadow: 0 22px 50px rgba(0,0,0,.32); }
+.job-bar-grip { color: var(--text-2); font-size: 12px; margin-right: 2px; }
+.job-bar-head { gap: 6px; }

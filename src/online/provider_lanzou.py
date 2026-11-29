@@ -29,6 +29,10 @@ import urllib.request
 from urllib.parse import urlsplit
 
 from . import acw
+try:                                # 浏览器 TLS 指纹，绕开部分 CDN 的 JS 校验
+    from curl_cffi import requests as _cffi_requests
+except Exception:                   # noqa: BLE001
+    _cffi_requests = None
 from .errors import (CancelledError, CaptchaError, NetworkError, OnlineError,
                      SourceError)
 
@@ -82,16 +86,22 @@ class Response:
 
 
 def _var(text: str, name: str) -> str:
-    """取 ``var <name> = '…'`` / ``var <name> = 123`` 的值。"""
+    """取 ``var <name> = '…'`` / ``var <name> = 123`` 的值。
+
+    同名变量可能先声明为空再赋值（蓝奏新版文件页就是这样），取最后一个非空值。
+    """
     pattern = (rf"var\s+{re.escape(name)}\s*=\s*"
                r"(?:'([^']*)'|\"([^\"]*)\"|([^;]+));")
-    match = re.search(pattern, text)
-    if not match:
-        return ""
-    for group in match.groups():
-        if group is not None:
-            return group.strip()
-    return ""
+    values = []
+    for match in re.finditer(pattern, text):
+        for group in match.groups():
+            if group is not None:
+                values.append(group.strip())
+                break
+    for value in reversed(values):
+        if value:
+            return value
+    return values[0] if values else ""
 
 
 def _unescape(text: str) -> str:
@@ -124,6 +134,8 @@ class LanzouShare:
         self._params: dict | None = None
         self._files: list[dict] | None = None
         self._acw_done: set[str] = set()
+        self._session = (_cffi_requests.Session(impersonate="chrome")
+                         if _cffi_requests is not None else None)
 
     def clone(self):
         """复制一个独立会话，给并发下载的每个线程用。
@@ -170,6 +182,19 @@ class LanzouShare:
             body = urllib.parse.urlencode(data).encode()
             headers["Content-Type"] = "application/x-www-form-urlencoded"
             headers["X-Requested-With"] = "XMLHttpRequest"
+        if self._session is not None:
+            # 交给 impersonate 生成完整浏览器头；覆盖 UA 会破坏 TLS/UA 一致性
+            headers.pop("User-Agent", None)
+            try:
+                resp = self._session.request(
+                    "POST" if data is not None else "GET", url,
+                    data=data if data is not None else None,
+                    headers=headers, timeout=timeout or self.timeout,
+                    allow_redirects=True)
+            except Exception as exc:          # curl_cffi errors
+                raise NetworkError(f"连接网盘失败: {exc}", detail=url,
+                                   retryable=True) from exc
+            return Response(resp.status_code, resp.headers, resp.content, url)
         req = urllib.request.Request(url, data=body, headers=headers)
         try:
             with self._op.open(req, timeout=timeout or self.timeout) as resp:
@@ -206,6 +231,12 @@ class LanzouShare:
             0, acw.COOKIE_NAME, value, None, False, host, False, False,
             "/", True, False, int(time.time()) + 3500, False, None, None, {})
         self._cj.set_cookie(cookie)
+        if self._session is not None:
+            try:
+                self._session.cookies.set(acw.COOKIE_NAME, value, domain=host,
+                                          path="/")
+            except Exception:                     # noqa: BLE001
+                pass
         self._acw_done.add(host)
         if self.log:
             self.log(f"通过网盘人机校验（{host}）", verbose=True)
@@ -396,6 +427,50 @@ class LanzouShare:
     # ------------------------------------------------------------------
     # ③④⑤ 直链解析
     # ------------------------------------------------------------------
+    def _resolve_via_ajaxfile(self, file_id: str, raw_id: str | None) -> str:
+        """新版文件页：页面里给 isngis/kdns，POST ajaxfile.php 换直链。"""
+        page_url = f"{self.host}/{raw_id or file_id}"
+        page = ""
+        sign = ""
+        for attempt in range(3):
+            try:
+                page = self._get_html(page_url)
+            except (SourceError, NetworkError):
+                if attempt == 2:
+                    raise
+                self._sleep(1.5 * (attempt + 1))
+                continue
+            sign = _var(page, "isngis") or _var(page, "sign")
+            if sign:
+                break
+            # CDN 偶尔先给一个空壳页；换个新会话再试
+            if self._session is not None:
+                self._session = _cffi_requests.Session(impersonate="chrome")
+            self._sleep(1.2 * (attempt + 1))
+        if not sign:
+            raise SourceError("新版文件页缺少签名")
+        kd = _var(page, "kdns") or "1"
+        endpoint = re.search(r"url\s*:\s*'([^']*ajaxfile\.php[^']*)'", page)
+        if not endpoint:
+            id_match = re.search(r"ajaxfile\.php\?file=(\d+)", page)
+            if not id_match:
+                raise SourceError("新版文件页缺少接口")
+            endpoint_url = f"https://apifile2.woozooo.com/ajaxfile.php?file={id_match.group(1)}"
+        else:
+            endpoint_url = endpoint.group(1)
+        pwd = self.password
+        if not pwd:
+            m = re.search(r'id="pwd"[^>]*value="([^"]*)"', page)
+            pwd = m.group(1) if m else ""
+        info = self._post_json(endpoint_url, {
+            "action": "downprocess", "sign": sign, "kd": kd, "p": pwd,
+        }, referer=page_url)
+        if str(info.get("zt")) == "1" and info.get("url"):
+            dom = str(info.get("dom") or "").rstrip("/")
+            if dom:
+                return f"{dom}/file/{info['url']}"
+        raise SourceError(f"取直链失败：{info.get('inf') or info}")
+
     def _resolve_via_iframe(self, file_id: str, raw_id: str | None) -> str:
         page_url = f"{self.host}/{raw_id or file_id}"
         page = self._get_html(page_url)
@@ -411,6 +486,11 @@ class LanzouShare:
         ajaxdata = _var(frame, "ajaxdata")
         down_suffix = _unescape(_var(frame, "down_3"))
         apis = [_unescape(_var(frame, "domain1")), _unescape(_var(frame, "domain2"))]
+        fid = re.search(r"ajaxfiles\.php\?file=(\d+)", frame) or \
+            re.search(r"ajaxfiles\.php\?file=(\d+)", page)
+        if fid:
+            apis.append(urllib.parse.urljoin(
+                page_url, f"/ajaxfiles.php?file={fid.group(1)}"))
         if not (wp_sign and ajaxdata):
             raise SourceError("下载参数缺失", hint="网盘接口可能改版了。")
         last = ""
@@ -461,7 +541,8 @@ class LanzouShare:
     def resolve(self, file_id: str, raw_id: str | None = None) -> str:
         """把文件 id 解析成"可以取到文件"的 URL（可能是下载页，也可能直接是文件）。"""
         errors = []
-        for strategy in (self._resolve_via_iframe, self._resolve_via_share_page):
+        for strategy in (self._resolve_via_iframe, self._resolve_via_ajaxfile,
+                         self._resolve_via_share_page):
             try:
                 return strategy(file_id, raw_id)
             except (SourceError, NetworkError) as exc:
@@ -509,6 +590,40 @@ class LanzouShare:
             headers = self._headers(referer or self.host + "/",
                                     {"Accept": "*/*",
                                      "Accept-Encoding": "identity"})
+            if self._session is not None:
+                headers.pop("User-Agent", None)
+                try:
+                    with self._session.stream("GET", url, headers=headers,
+                                              timeout=max(self.timeout, 120)) as resp:
+                        ctype = (resp.headers.get("Content-Type") or "").lower()
+                        if resp.status_code >= 400 or "text/html" in ctype:
+                            body = resp.content
+                            if self._solve_challenge(url, body):
+                                continue
+                            raise SourceError("网盘返回网页而不是文件",
+                                              detail=body[:120].decode("utf-8", "replace"))
+                        total = int(resp.headers.get("Content-Length") or 0) \
+                            or int(expected_size or 0)
+                        done = 0
+                        with open(tmp, "wb") as out:
+                            for block in resp.iter_content(DOWNLOAD_CHUNK):
+                                if cancel is not None and cancel():
+                                    raise CancelledError("下载已取消")
+                                if not block:
+                                    continue
+                                out.write(block)
+                                done += len(block)
+                                if progress is not None:
+                                    progress(done, total)
+                        if total and done and done < total * 0.99:
+                            raise NetworkError(f"下载不完整（{done}/{total}）",
+                                               retryable=True)
+                        os.replace(tmp, dest)
+                        return done
+                except (CancelledError, SourceError, NetworkError):
+                    raise
+                except Exception as exc:          # noqa: BLE001
+                    raise NetworkError(f"下载中断: {exc}", retryable=True) from exc
             req = urllib.request.Request(url, headers=headers)
             try:
                 resp = self._op.open(req, timeout=max(self.timeout, 120))
