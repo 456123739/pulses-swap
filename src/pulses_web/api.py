@@ -187,15 +187,11 @@ class Api:
     @staticmethod
     def selftest_curl() -> dict:
         """冻结产物里真正加载 curl_cffi 原生扩展（CI 自测用）。"""
-        try:
-            import curl_cffi
-            from curl_cffi import requests as curl_requests
-            session = curl_requests.Session(impersonate="chrome")
-            session.close()
-            return {"ok": True, "data": {"version": curl_cffi.__version__}}
-        except Exception as exc:                    # noqa: BLE001
-            return {"ok": False, "error": {"code": "CURL_CFFI",
-                                           "message": str(exc)}}
+        import curl_cffi
+        from curl_cffi import requests as curl_requests
+        session = curl_requests.Session(impersonate="chrome")
+        session.close()
+        return {"version": getattr(curl_cffi, "__version__", "unknown")}
 
     def report_selftest(self, result: dict) -> dict:
         """CI 自测报告入口，只在 PULSES_WEB_SELFTEST 环境变量存在时生效。"""
