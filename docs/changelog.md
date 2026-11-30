@@ -1,11 +1,18 @@
 # 更新日志
 
+## v3.3.9（2026-11-30）· 打包依赖确定性补强
+
+- curl_cffi 固定为 0.17.0，避免不同版本 wheel 的 native 文件布局变化。
+- PyInstaller 显式收集 delvewheel sibling native DLL，并把 binaries 传给 Analysis。
+- Windows CI 同时断言 `_wrapper.pyd` 与 `curl_cffi.libs/*.dll` 存在并可导入。
+- 继续保留 curl_cffi 失败时的 urllib 请求/流式下载回退。
+
 ## v3.3.8（2026-11-30）· 网络回退与挑战页最终加固
 
 - curl_cffi stream/TLS 异常会切换到 urllib 重试；urllib fallback 保留完整请求头。
 - AJAX HTTP 403 先解 acw 挑战再分类；gzip challenge 页先解压并拒绝写成文件。
 - 空文件下载明确失败，防止 HTML/挑战页被当成成功文件。
-- Windows CI 显式检查 curl_cffi native wrapper 被打进产物。
+- Windows CI 显式检查 curl_cffi native wrapper 与 sibling libcurl DLL 都被打进产物。
 
 ## v3.3.7（2026-11-30）· 蓝奏网络鲁棒性补强
 

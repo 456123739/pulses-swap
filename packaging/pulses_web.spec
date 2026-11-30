@@ -2,6 +2,10 @@
 """Pulses Swap 3.x PyWebView 打包配置（Windows / Linux）。"""
 from pathlib import Path
 from PyInstaller.utils.hooks import collect_data_files, collect_submodules
+try:
+    from PyInstaller.utils.hooks import collect_delvewheel_libs_directory
+except ImportError:
+    collect_delvewheel_libs_directory = None
 
 ROOT = Path(SPECPATH).parent
 SRC = ROOT / "src"
@@ -11,6 +15,7 @@ PKG = ROOT / "packaging"
 datas = [
     (str(WEB_DIST), "pulses_web/web/dist"),
 ]
+binaries = []
 for name in ("icon.ico", "icon.png", "icon.icns"):
     path = PKG / name
     if path.exists():
@@ -22,9 +27,14 @@ try:
     datas += collect_data_files("customtkinter")
 except Exception:
     pass
-# 浏览器 TLS 指纹（蓝奏分享页/直链的 CDN 校验）
+# 浏览器 TLS 指纹（蓝奏分享页/直链的 CDN 校验）。curl_cffi 的
+# Windows wheel 通过 delvewheel 把 libcurl 放在 sibling curl_cffi.libs，
+# 不能只依赖 collect_data_files，否则 _wrapper.pyd 可能缺 DLL。
 try:
     datas += collect_data_files("curl_cffi")
+    if collect_delvewheel_libs_directory is not None:
+        datas, binaries = collect_delvewheel_libs_directory(
+            "curl_cffi", datas=datas, binaries=binaries)
 except Exception:
     pass
 
@@ -49,7 +59,7 @@ hiddenimports += [
 a = Analysis(
     [str(SRC / "pulses_web_main.py")],
     pathex=[str(SRC), str(ROOT)],
-    binaries=[],
+    binaries=binaries,
     datas=datas,
     hiddenimports=hiddenimports,
     hookspath=[],

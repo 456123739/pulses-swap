@@ -298,6 +298,9 @@ class LanzouShare:
                 raise _StaleToken("token 过期")
             if self._solve_challenge(url, resp.body):
                 resp = self._request(url, data=data, referer=referer)
+                if resp.status >= 500:
+                    raise NetworkError(f"网盘服务异常（HTTP {resp.status}）",
+                                       detail=url, retryable=True)
                 if resp.status >= 400:
                     raise SourceError(f"网盘返回 HTTP {resp.status}", detail=url)
                 try:
@@ -627,6 +630,9 @@ class LanzouShare:
                             body = resp.content
                             if self._solve_challenge(url, body):
                                 continue
+                            if resp.status_code >= 500:
+                                raise NetworkError(f"下载失败（HTTP {resp.status_code}）",
+                                                   detail=url, retryable=True)
                             raise SourceError("网盘返回网页而不是文件",
                                               detail=body[:120].decode("utf-8", "replace"))
                         total = int(resp.headers.get("Content-Length") or 0) \

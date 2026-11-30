@@ -61,6 +61,8 @@ jobs:
           if (-not (Test-Path "dist/PulsesSwap/_internal/curl_cffi/_wrapper.pyd")) {
             throw "curl_cffi native wrapper 没有打进 Windows 产物"
           }
+          $curlDll = Get-ChildItem "dist/PulsesSwap/_internal/curl_cffi.libs" -Filter "*.dll" -ErrorAction SilentlyContinue
+          if (-not $curlDll) { throw "curl_cffi sibling native DLL 没有打进 Windows 产物" }
           python -c "import curl_cffi; from curl_cffi import requests; print('curl_cffi', curl_cffi.__version__)"
           Write-Host ("exe: {0:N1} MB" -f ((Get-Item $exe).Length / 1MB))
       - name: Windows WebView 实操自测
