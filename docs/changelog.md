@@ -1,5 +1,11 @@
 # 更新日志
 
+## v3.3.10（2026-11-30）· 旧版打包链与构建环境统一
+
+- 旧版 `pulses_swap.spec` 与旧版 Windows CI 同步收集 curl_cffi sibling native DLL。
+- v3 WebView 与旧版 PyInstaller 均固定 6.22.3，避免 PyInstaller hook/collector 变化。
+- Windows 两条构建链都显式检查 `_wrapper.pyd` 与 `curl_cffi.libs/*.dll`。
+
 ## v3.3.9（2026-11-30）· 打包依赖确定性补强
 
 - curl_cffi 固定为 0.17.0，避免不同版本 wheel 的 native 文件布局变化。

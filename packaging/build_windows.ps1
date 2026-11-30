@@ -20,7 +20,7 @@ if ($LASTEXITCODE -ne 0) { throw "没找到 python，请先安装 Python 3.10+" 
 
 Write-Host "== 2/4 安装依赖 ==" -ForegroundColor Cyan
 python -m pip install --upgrade pip
-pip install -r requirements.txt pyinstaller
+pip install -r requirements.txt pyinstaller==6.22.3
 
 Write-Host "== 3/4 PyInstaller 打包 ==" -ForegroundColor Cyan
 if (-not (Test-Path "packaging\icon.ico")) {
