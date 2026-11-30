@@ -192,8 +192,19 @@ class LanzouShare:
                     headers=headers, timeout=timeout or self.timeout,
                     allow_redirects=True)
             except Exception as exc:          # curl_cffi errors
-                raise NetworkError(f"连接网盘失败: {exc}", detail=url,
-                                   retryable=True) from exc
+                # TLS impersonation 失败时退回 urllib；服务端请求失败仍由
+                # _get/_post_json 按状态码分类，不把所有问题伪装成连接失败。
+                try:
+                    req = urllib.request.Request(url, data=body, headers=self._headers(referer, extra_headers))
+                    with self._op.open(req, timeout=timeout or self.timeout) as fallback:
+                        raw, resp_headers = self._decode(fallback)
+                        return Response(fallback.status, resp_headers, raw, url)
+                except urllib.error.HTTPError as fallback_exc:
+                    return Response(fallback_exc.code, fallback_exc.headers,
+                                    fallback_exc.read(), url)
+                except Exception:
+                    raise NetworkError(f"连接网盘失败: {exc}", detail=url,
+                                       retryable=True) from exc
             return Response(resp.status_code, resp.headers, resp.content, url)
         req = urllib.request.Request(url, data=body, headers=headers)
         try:
@@ -265,6 +276,11 @@ class LanzouShare:
     def _post_json(self, url: str, data: dict, *,
                    referer: str | None = None) -> dict:
         resp = self._request(url, data=data, referer=referer)
+        if resp.status >= 500:
+            raise NetworkError(f"网盘服务异常（HTTP {resp.status}）",
+                               detail=url, retryable=True)
+        if resp.status >= 400:
+            raise SourceError(f"网盘返回 HTTP {resp.status}", detail=url)
         text = resp.text.strip()
         try:
             return json.loads(text)
@@ -615,7 +631,9 @@ class LanzouShare:
                                 done += len(block)
                                 if progress is not None:
                                     progress(done, total)
-                        if total and done and done < total * 0.99:
+                        if done == 0:
+                            raise NetworkError("下载返回空文件", retryable=True)
+                        if total and done < total * 0.99:
                             raise NetworkError(f"下载不完整（{done}/{total}）",
                                                retryable=True)
                         os.replace(tmp, dest)
@@ -676,7 +694,9 @@ class LanzouShare:
                                 progress(done, total)
                 except (urllib.error.URLError, TimeoutError, OSError) as exc:
                     raise NetworkError(f"下载中断: {exc}", retryable=True) from exc
-                if total and done and done < total * 0.99:
+                if done == 0:
+                    raise NetworkError("下载返回空文件", retryable=True)
+                if total and done < total * 0.99:
                     raise NetworkError(f"下载不完整（{done}/{total}）",
                                        retryable=True)
                 os.replace(tmp, dest)

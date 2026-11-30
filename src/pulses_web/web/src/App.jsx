@@ -269,7 +269,13 @@ function JobBar({ busy, onCancel }) {
   const [dragging, setDragging] = useState(false)
 
   useEffect(() => {
-    if (!busy) { rate.current = { t: 0, cur: 0, value: 0 }; return }
+    if (!busy) {
+      rate.current = { t: 0, cur: 0, value: 0 }
+      drag.current = null
+      setPos(null)
+      setDragging(false)
+      return
+    }
     const now = performance.now()
     const cur = Number(busy.current) || 0
     const prev = rate.current
