@@ -195,13 +195,18 @@ class LanzouShare:
                 # TLS impersonation 失败时退回 urllib；服务端请求失败仍由
                 # _get/_post_json 按状态码分类，不把所有问题伪装成连接失败。
                 try:
-                    req = urllib.request.Request(url, data=body, headers=self._headers(referer, extra_headers))
+                    req = urllib.request.Request(url, data=body, headers=headers)
                     with self._op.open(req, timeout=timeout or self.timeout) as fallback:
                         raw, resp_headers = self._decode(fallback)
                         return Response(fallback.status, resp_headers, raw, url)
                 except urllib.error.HTTPError as fallback_exc:
-                    return Response(fallback_exc.code, fallback_exc.headers,
-                                    fallback_exc.read(), url)
+                    raw = fallback_exc.read()
+                    if "gzip" in (fallback_exc.headers.get("Content-Encoding") or "").lower() and raw[:2] == b"\x1f\x8b":
+                        try:
+                            raw = gzip.decompress(raw)
+                        except OSError:
+                            pass
+                    return Response(fallback_exc.code, fallback_exc.headers, raw, url)
                 except Exception:
                     raise NetworkError(f"连接网盘失败: {exc}", detail=url,
                                        retryable=True) from exc
@@ -276,6 +281,9 @@ class LanzouShare:
     def _post_json(self, url: str, data: dict, *,
                    referer: str | None = None) -> dict:
         resp = self._request(url, data=data, referer=referer)
+        # CDN 的 acw challenge 常以 403 返回，必须先解挑战再按状态码分类。
+        if self._solve_challenge(url, resp.body):
+            resp = self._request(url, data=data, referer=referer)
         if resp.status >= 500:
             raise NetworkError(f"网盘服务异常（HTTP {resp.status}）",
                                detail=url, retryable=True)
@@ -287,13 +295,14 @@ class LanzouShare:
         except ValueError:
             if "请刷新" in text:
                 raise _StaleToken("token 过期")
-            if "acw_sc__v2" in text or "arg1=" in text:
-                if self._solve_challenge(url, resp.body):
-                    resp = self._request(url, data=data, referer=referer)
-                    try:
-                        return json.loads(resp.text.strip())
-                    except ValueError:
-                        pass
+            if self._solve_challenge(url, resp.body):
+                resp = self._request(url, data=data, referer=referer)
+                if resp.status >= 400:
+                    raise SourceError(f"网盘返回 HTTP {resp.status}", detail=url)
+                try:
+                    return json.loads(resp.text.strip())
+                except ValueError:
+                    pass
             raise SourceError("网盘返回的不是 JSON", detail=text[:160],
                               hint="网盘接口可能改版了。")
 
