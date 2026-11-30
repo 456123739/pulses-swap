@@ -46,6 +46,12 @@ jobs:
           foreach ($f in @("icon.ico", "icon.png")) {
             if (-not (Test-Path "dist/PulsesSwap/_internal/$f")) { throw "打包产物里缺少 $f" }
           }
+          if (-not (Test-Path "dist/PulsesSwap/_internal/curl_cffi/_wrapper.pyd")) {
+            throw "curl_cffi native wrapper 没有打进旧版 Windows 产物"
+          }
+          if (-not (Get-ChildItem "dist/PulsesSwap/_internal/curl_cffi.libs" -Filter "*.dll" -ErrorAction SilentlyContinue)) {
+            throw "curl_cffi sibling native DLL 没有打进旧版 Windows 产物"
+          }
           Write-Host ("exe: {0:N1} MB" -f ((Get-Item $exe).Length / 1MB))
 
       - name: 安装 Inno Setup

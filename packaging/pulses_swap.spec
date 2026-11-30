@@ -19,6 +19,10 @@ import sys
 from pathlib import Path
 
 from PyInstaller.utils.hooks import collect_data_files, collect_submodules
+try:
+    from PyInstaller.utils.hooks import collect_delvewheel_libs_directory
+except ImportError:
+    collect_delvewheel_libs_directory = None
 
 ROOT = Path(SPECPATH).parent          # noqa: F821  (SPECPATH 由 PyInstaller 注入)
 ENTRY = ROOT / "src" / "main.py"
@@ -45,6 +49,7 @@ VERSION = _version()
 
 # tkinterdnd2 带 tkdnd 二进制，必须显式收进来，否则拖拽功能在打包后失效
 datas = collect_data_files("tkinterdnd2")
+binaries = []
 
 # 窗口图标：运行时由 resource_path() 从 sys._MEIPASS 读取。
 # 不加进 datas 的话，打包后图标不存在，窗口会退回 Tk 默认羽毛图标。
@@ -57,6 +62,9 @@ hiddenimports = collect_submodules("tkinterdnd2") + ["watchdog.observers", "PIL.
 try:
     datas += collect_data_files("curl_cffi")
     hiddenimports += collect_submodules("curl_cffi")
+    if collect_delvewheel_libs_directory is not None:
+        datas, binaries = collect_delvewheel_libs_directory(
+            "curl_cffi", datas=datas, binaries=binaries)
 except Exception:
     pass
 
@@ -72,7 +80,7 @@ hiddenimports += [
 a = Analysis(
     [str(ENTRY)],
     pathex=[str(ROOT / "src")],  # 让 pulses/ 包可被找到,
-    binaries=[],
+    binaries=binaries,
     datas=datas,
     hiddenimports=hiddenimports,
     hookspath=[],
