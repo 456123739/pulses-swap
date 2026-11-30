@@ -732,11 +732,15 @@ class AppController:
             raise RuntimeError("在线模块不可用")
         return self.online
 
+    def _save_settings(self) -> None:
+        if not self.settings.save():
+            raise RuntimeError("设置保存失败，请检查数据库目录是否可写")
+
     @_locked
     def login(self, username: str, password: str, remember=True):
         data = self._require_online().login(username, password, remember=remember)
         # 登录只代表“有账号”，是否开发者由用户自己切换，避免玩家一登录就拿到发布权限
-        self.settings.save()
+        self._save_settings()
         self._rev += 1
         return {"account": data, "state": self.state()}
 
@@ -745,7 +749,7 @@ class AppController:
         if self.online:
             self.online.logout(forget=forget)
         self.settings.role = "player"
-        self.settings.save()
+        self._save_settings()
         self._rev += 1
         return self.state()
 
@@ -755,7 +759,7 @@ class AppController:
         if target == "developer" and self.online and not self.online.has_account():
             raise ValueError("需要先登录蓝奏账号")
         self.settings.role = target
-        self.settings.save()
+        self._save_settings()
         self._clear_plans()
         self._rev += 1
         return self.state()
@@ -1505,7 +1509,7 @@ class AppController:
         for key, value in (patch or {}).items():
             if key in allowed:
                 setattr(self.settings, key, value)
-        self.settings.save()
+        self._save_settings()
         self._rev += 1
         return self.state()
 

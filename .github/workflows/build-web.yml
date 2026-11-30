@@ -172,6 +172,17 @@ jobs:
           }
           "version=$v" >> $env:GITHUB_OUTPUT
           Write-Host "版本号: $v"
+      - name: 清理自测运行残渣
+        shell: pwsh
+        run: |
+          foreach ($path in @("dist/PulsesSwap/PulsesSwap_database",
+                              "dist/PulsesSwap/.online_state.json")) {
+            if (Test-Path $path) { Remove-Item $path -Recurse -Force }
+          }
+          if (Test-Path "dist/PulsesSwap/PulsesSwap_database") {
+            throw "自测数据库没有清理干净"
+          }
+
       - name: 安装 Inno Setup
         run: choco install innosetup --no-progress -y
       - name: 下载 WebView2 Bootstrapper
@@ -192,7 +203,16 @@ jobs:
           $stage = "dist/portable/PulsesSwap-$v"
           New-Item -ItemType Directory -Force -Path $stage | Out-Null
           Copy-Item "dist/PulsesSwap/*" $stage -Recurse -Force
+          foreach ($path in @("$stage/PulsesSwap_database", "$stage/.online_state.json")) {
+            if (Test-Path $path) { Remove-Item $path -Recurse -Force }
+          }
           Compress-Archive -Path $stage -DestinationPath "dist/portable/PulsesSwap-Portable-$v.zip" -Force
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          $zip = [IO.Compression.ZipFile]::OpenRead((Resolve-Path "dist/portable/PulsesSwap-Portable-$v.zip"))
+          try {
+            $leak = $zip.Entries | Where-Object { $_.FullName -match "PulsesSwap_database|\.online_state\.json" }
+            if ($leak) { throw "绿色版混入自测运行残渣：$($leak.FullName -join ', ')" }
+          } finally { $zip.Dispose() }
       - uses: actions/upload-artifact@v4
         with:
           name: PulsesSwap-Web-Windows
@@ -200,6 +220,7 @@ jobs:
             dist/installer/*.exe
             dist/portable/*.zip
             dist/screenshots/*.png
+          if-no-files-found: error
 
   linux:
     runs-on: ubuntu-latest
@@ -268,7 +289,10 @@ jobs:
       - run: |
           mkdir -p release
           find artifacts -type f \( -name "*.exe" -o -name "*.zip" -o -name "*.tar.gz" -o -name "*.png" \) -exec cp {} release/ \;
+          test -n "$(find release -maxdepth 1 -name '*.exe' -print -quit)" || { echo "缺少 Windows 安装器"; exit 1; }
+          test -n "$(find release -maxdepth 1 -name 'PulsesSwap-Portable-*.zip' -print -quit)" || { echo "缺少绿色版"; exit 1; }
           git archive --format=zip --prefix=PulsesSwap/ -o "release/PulsesSwap-src-${GITHUB_REF_NAME}.zip" HEAD
+          ls -lh release
       - uses: softprops/action-gh-release@v2
         with:
           name: Pulses Swap ${{ github.ref_name }}

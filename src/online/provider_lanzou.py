@@ -26,6 +26,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+import zlib
 from urllib.parse import urlsplit
 
 from . import acw
@@ -623,8 +624,10 @@ class LanzouShare:
                 curl_headers = dict(headers)
                 curl_headers.pop("User-Agent", None)
                 try:
-                    with self._session.stream("GET", url, headers=curl_headers,
-                                              timeout=max(self.timeout, 120)) as resp:
+                    with self._session.stream(
+                            "GET", url, headers=curl_headers,
+                            timeout=max(self.timeout, 120),
+                            accept_encoding=None) as resp:
                         ctype = (resp.headers.get("Content-Type") or "").lower()
                         if resp.status_code >= 400 or "text/html" in ctype:
                             body = resp.content
@@ -635,22 +638,39 @@ class LanzouShare:
                                                    detail=url, retryable=True)
                             raise SourceError("网盘返回网页而不是文件",
                                               detail=body[:120].decode("utf-8", "replace"))
-                        total = int(resp.headers.get("Content-Length") or 0) \
-                            or int(expected_size or 0)
+                        header_total = int(resp.headers.get("Content-Length") or 0)
+                        gzipped = "gzip" in (resp.headers.get("Content-Encoding") or "").lower()
+                        exact_total = header_total > 0 and not gzipped
+                        total = 0 if gzipped else (header_total or int(expected_size or 0))
                         done = 0
+                        inflater = (zlib.decompressobj(16 + zlib.MAX_WBITS)
+                                    if gzipped else None)
                         with open(tmp, "wb") as out:
-                            for block in resp.iter_content(DOWNLOAD_CHUNK):
+                            for block in resp.iter_content():
                                 if cancel is not None and cancel():
                                     raise CancelledError("下载已取消")
                                 if not block:
                                     continue
+                                if inflater is not None:
+                                    block = inflater.decompress(block)
+                                    if not block:
+                                        continue
                                 out.write(block)
                                 done += len(block)
                                 if progress is not None:
                                     progress(done, total)
+                            if inflater is not None:
+                                tail = inflater.flush()
+                                if tail:
+                                    out.write(tail)
+                                    done += len(tail)
+                                if not inflater.eof:
+                                    raise NetworkError(
+                                        "下载不完整（gzip 数据被截断）",
+                                        retryable=True)
                         if done == 0:
                             raise NetworkError("下载返回空文件", retryable=True)
-                        if total and done < total * 0.99:
+                        if exact_total and done != total:
                             raise NetworkError(f"下载不完整（{done}/{total}）",
                                                retryable=True)
                         os.replace(tmp, dest)
@@ -704,8 +724,10 @@ class LanzouShare:
                         raise CaptchaError("网盘要求人机验证", detail=url)
                     raise SourceError("网盘返回网页而不是文件",
                                       detail=text[:120])
-                total = int(resp.headers.get("Content-Length") or 0) \
-                    or int(expected_size or 0)
+                header_total = int(resp.headers.get("Content-Length") or 0)
+                exact_total = header_total > 0 and "gzip" not in encoding
+                total = 0 if "gzip" in encoding else (
+                    header_total or int(expected_size or 0))
                 source = resp
                 if "gzip" in encoding:
                     source = gzip.GzipFile(fileobj=resp)
@@ -722,11 +744,12 @@ class LanzouShare:
                             done += len(block)
                             if progress is not None:
                                 progress(done, total)
-                except (urllib.error.URLError, TimeoutError, OSError) as exc:
+                except (urllib.error.URLError, TimeoutError, OSError,
+                        EOFError, zlib.error) as exc:
                     raise NetworkError(f"下载中断: {exc}", retryable=True) from exc
                 if done == 0:
                     raise NetworkError("下载返回空文件", retryable=True)
-                if total and done < total * 0.99:
+                if exact_total and done != total:
                     raise NetworkError(f"下载不完整（{done}/{total}）",
                                        retryable=True)
                 os.replace(tmp, dest)

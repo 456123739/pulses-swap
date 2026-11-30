@@ -10,7 +10,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
-from online import hashing
+from online import hashing, packing
 
 
 def write(path: Path, data: bytes) -> None:
@@ -181,6 +181,12 @@ class HashCacheTest(unittest.TestCase):
         other = hashing.HashCache(self.cache_path, root=str(self.root) + "_other")
         self.assertEqual(other.entries, {})
 
+
+    def test_zip_tree_digest_matches_tree(self):
+        archive = Path(self.temp.name) / "gun.zip"
+        packing.pack_folder(str(self.root), str(archive))
+        self.assertEqual(hashing.tree_digest_zip(str(archive))[0],
+                         hashing.tree_digest(str(self.root))[0])
 
 class NameTest(unittest.TestCase):
     def test_folder_zip_name(self):

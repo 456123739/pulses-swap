@@ -3,7 +3,7 @@ import fs from 'node:fs'
 import assert from 'node:assert'
 
 const state = {
-  revision: 7, version: '3.3.10', role: 'developer',
+  revision: 7, version: '3.3.11', role: 'developer',
   pack: { path: 'D:\\Games\\Minecraft\\PCL\\.minecraft\\versions\\1.20.1-Fabric', name: '1.20.1-Fabric', tacz: 'D:\\Games\\Minecraft\\PCL\\.minecraft\\versions\\1.20.1-Fabric\\tacz', loaded: true },
   presets: [
     { name: '默认枪包', version: 'v1.2.0', applied: true, count: 18, path: '', bound: true, pending: 0, extra: 0, needs_update: false, checked_at: 0, check_summary: '' },
@@ -156,7 +156,10 @@ assert.equal(collapsed, '60px')
 assert.equal(await page.locator('.nav-item span').first().evaluate(el => getComputedStyle(el).display), 'block', '折叠态应显示两字标签')
 
 await page.locator('.sidebar').hover()
-await page.waitForTimeout(550)
+await page.waitForFunction(() => {
+  const el = document.querySelector('.sidebar')
+  return el && Math.abs(parseFloat(getComputedStyle(el).width) - 200) < 2
+}, null, { timeout: 2500 })
 assert.ok(Math.abs(parseFloat(await page.locator('.sidebar').evaluate(el => getComputedStyle(el).width)) - 200) < 2, '侧栏展开宽度异常')
 assert.ok(Math.abs(parseFloat(await page.locator('.app').evaluate(el => getComputedStyle(el).gridTemplateColumns.split(' ')[0])) - 200) < 2, '布局列宽异常')
 await page.screenshot({ path: '/tmp/web_shots_webui/02-sidebar.png' })

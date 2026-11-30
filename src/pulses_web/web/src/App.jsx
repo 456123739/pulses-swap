@@ -287,7 +287,7 @@ function JobBar({ busy, onCancel }) {
         rate.current = { t: now, cur, value: prev.value ? prev.value * 0.55 + inst * 0.45 : inst }
       }
     }
-  }, [busy?.current, busy?.updatedAt])
+  }, [busy])
 
   const clamp = (next) => {
     const box = barRef.current?.getBoundingClientRect()
@@ -1610,13 +1610,20 @@ export default function App() {
     }), [confirm, showToast])
 
   const detach = useCallback((name) => confirm('收回预设', `把「${name}」从游戏里收回？枪包会回到预设目录，不会删文件。`, async () => {
-    setBusy({ title: '收回预设', progress: 0, text: '正在把枪包从 tacz 拿回预设目录…' })
+    if (busyRef.current) { showToast('上一个操作还在进行，等它结束再点', 'warning'); return }
+    const mine = { title: '收回预设', progress: 0, text: '正在把枪包从 tacz 拿回预设目录…' }
+    jobIdRef.current = ''
+    busyRef.current = true
+    setBusy(mine)
     try {
       const state = await invoke('preset.detach', { name })
       setSnap(state)
       showToast('已收回，可以导入或删除这个预设了', 'success')
     } catch (err) { showToast(err.message, 'error'); throw err }
-    finally { setBusy(null) }
+    finally {
+      setBusy((prev) => prev === mine ? null : prev)
+      if (!jobIdRef.current) busyRef.current = false
+    }
   }), [confirm, showToast])
 
   const reorderPresets = useCallback(async (order) => {

@@ -22,6 +22,8 @@
   try {
     check('bridge.invoke', typeof window.pywebview?.api?.invoke === 'function');
     check('bridge.pending_drop', typeof window.pywebview?.api?.handle_drop_pending === 'function');
+    const curl = await call('app.selftest.curl');
+    check('runtime.curl_cffi', Boolean(curl && curl.version), curl?.version);
     let s = await state();
     check('bootstrap', s && Array.isArray(s.presets), s?.version);
     check('main-no-onboarding', !!document.querySelector('.empty-hero') && !document.querySelector('.hero-empty'));

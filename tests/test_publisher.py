@@ -148,6 +148,53 @@ class PublisherTest(unittest.TestCase):
         self.assertEqual(hashing.tree_digest(str(target))[0],
                          by_path["beta.zip"]["sha256"])
 
+    def test_file_changed_after_scan_aborts(self):
+        """扫描后、上传前文件又被改：不得用旧 sha 上传新内容。"""
+        entries = self.entries()
+        plan = diff.compare(entries, normalize({"files": []}), role="developer")
+        selection = diff.selection_of(plan, include_deletes=True)
+        write(self.root / "readme.txt", b"changed after scan")
+        publisher = Publisher(self.account, str(self.staging), str(self.root))
+        result = publisher.publish(
+            folder_id=self.folder, plan=plan, entries=entries,
+            selection=selection, version="1.0.0", name="测试预设")
+        self.assertFalse(result.ok)
+        self.assertTrue(any("readme.txt" in path for path, _ in result.failed),
+                        result.failed)
+        self.assertIn("发生变化", " ".join(msg for _, msg in result.failed))
+        # 空目录首次发布会先写 generation 0 初始清单；失败后不能变成正式版本
+        manifest = self.cloud_manifest()
+        self.assertEqual(manifest["generation"], 0)
+        self.assertEqual(manifest["files"], [])
+
+    def test_manifest_failure_keeps_legacy_backup(self):
+        """新清单传不上去时，旧版仍能通过 .txt 备份读到。"""
+        first, _ = self.publish(version="1.0.0")
+        self.assertTrue(first.ok)
+        previous = self.cloud_manifest()
+        write(self.root / "readme.txt", b"hello v2")
+        entries = self.entries()
+        plan = diff.compare(entries, previous, role="developer")
+        selection = diff.selection_of(plan, include_deletes=True)
+        self.server.state.fail_uploads.add(MANIFEST_NAME)
+        publisher = Publisher(self.account, str(self.staging), str(self.root))
+        result = publisher.publish(
+            folder_id=self.folder, plan=plan, entries=entries,
+            selection=selection, version="1.1.0", name="测试预设",
+            previous_manifest=previous)
+        self.assertFalse(result.ok)
+        files = self.server.files_in(self.folder)
+        self.assertIn("_pulses_manifest.txt", files)
+        backup = loads(files["_pulses_manifest.txt"].decode("utf-8"), fmt="cfg")
+        self.assertEqual(backup["version"], "1.0.0")
+        self.assertTrue(backup["files"])
+
+    def test_restore_refuses_empty_manifest(self):
+        publisher = Publisher(self.account, str(self.staging), str(self.root))
+        with self.assertRaises(SourceError):
+            publisher._restore_manifest({"files": []}, self.folder,
+                                        str(self.staging), {})
+
     def test_incremental_publish(self):
         first, _ = self.publish(version="1.0.0")
         self.assertTrue(first.ok)

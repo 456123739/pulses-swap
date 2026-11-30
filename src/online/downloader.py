@@ -139,10 +139,9 @@ class Downloader:
         missing = [e["path"] for e in entries
                    if self._cloud_name(e) not in self._listing]
         if missing:
-            raise SourceError(
-                f"云端缺少 {len(missing)} 个文件",
-                detail=", ".join(missing[:5]),
-                hint="云端文件被改动过，请发布者重新发布。")
+            # 单个文件缺失只让该条目失败；整批中止会让玩家连能下的文件也拿不到。
+            self._log(f"云端缺少 {len(missing)} 个文件："
+                      + ", ".join(missing[:5]), "WARNING")
 
     @staticmethod
     def _cloud_name(entry: dict) -> str:

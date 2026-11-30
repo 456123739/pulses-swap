@@ -235,6 +235,34 @@ def tree_digest(folder: str, cache: HashCache | None = None, *,
     return h.hexdigest(), total, count
 
 
+def tree_digest_zip(zip_path: str) -> tuple[str, int, int]:
+    """从已打好的 zip 计算树摘要，和 ``tree_digest`` 同口径。
+
+    发布时必须以“真正上传的归档内容”为准；活目录在打包期间被改动，
+    再从活目录算摘要会掩盖归档撕裂。
+    """
+    import zipfile
+    h = hashlib.sha256(TREE_DIGEST_PREFIX)
+    total = 0
+    count = 0
+    with zipfile.ZipFile(zip_path) as zf:
+        entries = [(info.filename.replace("\\", "/"), info)
+                   for info in zf.infolist() if not info.is_dir()]
+        entries.sort(key=lambda item: item[0])
+        for rel, info in entries:
+            data = zf.read(info)
+            digest = hashlib.sha256(data).hexdigest()
+            h.update(rel.encode("utf-8"))
+            h.update(b"\0")
+            h.update(str(len(data)).encode("ascii"))
+            h.update(b"\0")
+            h.update(digest.encode("ascii"))
+            h.update(b"\n")
+            total += len(data)
+            count += 1
+    return h.hexdigest(), total, count
+
+
 def folder_zip_name(folder_name: str, taken: set[str]) -> str:
     """给文件夹型枪包选一个不与现有文件重名的 zip 名。
 

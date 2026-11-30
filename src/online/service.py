@@ -589,6 +589,14 @@ class OnlineService:
             raise last_error or SourceError(source_error)
 
         cloud = self._sanitize_cloud(cloud)
+        if role == "player":
+            missing = [str(e.get("path") or "") for e in cloud.get("files", [])
+                       if not str(e.get("sha256") or "").strip()]
+            if missing:
+                raise SourceError(
+                    "云端清单是旧版格式，缺少文件校验值，无法安全安装",
+                    detail=", ".join(missing[:5]),
+                    hint="请发布者用新版重新发布后再同步；不要跳过校验。")
         phase("扫描本地文件…")
         local = self.scan(ref)
         plan = diff.compare(local, cloud, role=role,
@@ -1453,7 +1461,7 @@ class OnlineService:
                 selection=selection, version=version, notes=notes,
                 min_app=min_app, name=ref.name,
                 previous_generation=plan.cloud_generation,
-                previous_manifest=cloud or None,
+                previous_manifest=cloud if cloud.get("files") else None,
                 on_item=on_item, on_progress=on_progress)
         finally:
             shutil.rmtree(staging, ignore_errors=True)

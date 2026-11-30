@@ -132,6 +132,19 @@ class EndToEndTest(unittest.TestCase):
             self.assertEqual(values[-1],
                              sum(e["packed_size"] for e in entries))
 
+    def test_missing_cloud_file_fails_only_that_item(self):
+        manifest = normalize(dict(self.cloud_manifest))
+        manifest["files"].append({"path": "missing.zip", "type": "zip",
+                                  "size": 1, "sha256": "a" * 64,
+                                  "packed_size": 1, "packed_sha256": "b" * 64})
+        plan = diff.compare([], manifest, role="player")
+        with tempfile.TemporaryDirectory() as staging:
+            results = Downloader(self.share, staging).run(plan.transfer_items)
+        failed = [r for r in results if not r.ok]
+        self.assertEqual([r.entry["path"] for r in failed], ["missing.zip"])
+        self.assertIn("云端缺少", failed[0].error)
+        self.assertTrue(any(r.ok for r in results))
+
     def test_second_sync_downloads_nothing(self):
         plan = diff.compare([], self.cloud_manifest, role="player")
         self._sync(plan.transfer_items)

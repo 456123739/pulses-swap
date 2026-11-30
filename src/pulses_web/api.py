@@ -90,6 +90,7 @@ class Api:
             "online.clear_cache": lambda p: self._controller.clear_cache(),
             "app.logs.clear": lambda p: self._clear_logs(),
             "app.selftest.report": lambda p: self.report_selftest(p),
+            "app.selftest.curl": lambda p: self.selftest_curl(),
             "online.test": lambda p: self._controller.test_source(
                 p.get("url", ""), p.get("password", "")),
             "online.cloud.browse": lambda p: self._controller.cloud_browse(
@@ -182,6 +183,19 @@ class Api:
         except Exception as exc:
             return {"ok": False, "error": {
                 "code": "DIALOG_ERROR", "message": str(exc)}}
+
+    @staticmethod
+    def selftest_curl() -> dict:
+        """冻结产物里真正加载 curl_cffi 原生扩展（CI 自测用）。"""
+        try:
+            import curl_cffi
+            from curl_cffi import requests as curl_requests
+            session = curl_requests.Session(impersonate="chrome")
+            session.close()
+            return {"ok": True, "data": {"version": curl_cffi.__version__}}
+        except Exception as exc:                    # noqa: BLE001
+            return {"ok": False, "error": {"code": "CURL_CFFI",
+                                           "message": str(exc)}}
 
     def report_selftest(self, result: dict) -> dict:
         """CI 自测报告入口，只在 PULSES_WEB_SELFTEST 环境变量存在时生效。"""

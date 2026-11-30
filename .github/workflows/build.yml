@@ -54,6 +54,14 @@ jobs:
           }
           Write-Host ("exe: {0:N1} MB" -f ((Get-Item $exe).Length / 1MB))
 
+      - name: 清理自测运行残渣
+        shell: pwsh
+        run: |
+          foreach ($path in @("dist/PulsesSwap/PulsesSwap_database",
+                              "dist/PulsesSwap/.online_state.json")) {
+            if (Test-Path $path) { Remove-Item $path -Recurse -Force }
+          }
+
       - name: 安装 Inno Setup
         run: choco install innosetup --no-progress -y
 
@@ -87,6 +95,10 @@ jobs:
 
           # 1) 绿色版本体（exe + _internal）
           Copy-Item -Path "dist/PulsesSwap/*" -Destination $stage -Recurse -Force
+          # 测试时运行过 exe，可能留下真实运行数据库；绿色版必须从空库开始。
+          foreach ($path in @("$stage/PulsesSwap_database", "$stage/.online_state.json")) {
+            if (Test-Path $path) { Remove-Item $path -Recurse -Force }
+          }
 
           # 2) 空数据库结构：程序旁边发现 PulsesSwap_database 就直接用它。
           #    用单引号字符串 + WriteAllText(UTF8 无 BOM)：双引号会被 PowerShell

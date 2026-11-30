@@ -21,8 +21,8 @@ from dataclasses import dataclass, field
 from . import diff, hashing, packing
 from .errors import CancelledError, OnlineError, SourceError
 from .manifest import normalize
-from .provider_lanzou import (MANIFEST_NAMES, MANIFEST_NAME,
-                              format_size, is_manifest_name)
+from .provider_lanzou import (LEGACY_MANIFEST_NAMES, MANIFEST_NAMES,
+                              MANIFEST_NAME, format_size, is_manifest_name)
 from .provider_lanzou_account import is_allowed_upload
 
 
@@ -327,12 +327,23 @@ class Publisher:
         try:
             size = os.path.getsize(path)
             self._log(f"准备上传 {item.path}（{format_size(size)}）", "INFO", verbose=True)
-            # 普通文件在扫描阶段已经算过 sha256，直接复用，避免再读一遍大文件
+            # 必须以“真正要上传的字节”为准：计划生成后用户可能又改了文件，
+            # 若继续沿用旧 sha，manifest 会指向旧内容而云端是新内容。
+            digest = hashing.sha256_file(path, should_stop=self.cancel)
+            expected = str(entry.get("sha256") or "").lower()
             if entry.get("type") == "folder":
-                digest = hashing.sha256_file(path)
+                tree_now = hashing.tree_digest_zip(path)[0]
+                if expected and tree_now.lower() != expected:
+                    raise SourceError(
+                        f"文件夹在检查后发生变化：{item.path}",
+                        detail=f"计划 {expected[:12]} / 当前 {tree_now[:12]}",
+                        hint="请重新检查并生成发布计划。")
                 self._log(f"打包指纹 {digest[:12]}… 计算完成", "INFO", verbose=True)
-            else:
-                digest = str(entry.get("sha256") or "") or hashing.sha256_file(path)
+            elif expected and digest.lower() != expected:
+                raise SourceError(
+                    f"文件在检查后发生变化：{item.path}",
+                    detail=f"计划 {expected[:12]} / 当前 {digest[:12]}",
+                    hint="请重新检查并生成发布计划。")
         except OSError as exc:
             raise SourceError(f"读取待上传文件失败：{item.path}",
                               detail=str(exc)) from exc
@@ -415,6 +426,7 @@ class Publisher:
                          cloud_files: dict,
                          previous_manifest: dict | None = None,
                          cloud_list: list[dict] | None = None) -> dict:
+        """先备份旧清单，再换新清单；任何失败都尽量让玩家仍能读到旧版。"""
         from .manifest import save
         target = os.path.join(pack_dir, MANIFEST_NAME)
         try:
@@ -422,21 +434,58 @@ class Publisher:
         except OSError as exc:
             raise SourceError("生成云端 manifest 失败",
                               detail=str(exc)) from exc
-        try:
-            seen_ids = set()
+
+        previous = previous_manifest if (
+            previous_manifest and previous_manifest.get("files")) else None
+        legacy_name = LEGACY_MANIFEST_NAMES[0]
+        legacy_target = os.path.join(pack_dir, legacy_name)
+        legacy_info = None
+        removed_old = False
+
+        def entries():
+            seen = set()
             for entry in list(cloud_files.values()) + list(cloud_list or []):
                 name = str(entry.get("name") or "")
                 ident = entry.get("id")
                 if not is_manifest_name(name) or not ident:
-                    continue                     # 没有 id 的缓存条目不能删，交给下次
-                key = str(ident)
-                if key in seen_ids:
                     continue
-                seen_ids.add(key)
-                if not self.account.delete_file(ident):
+                key = str(ident)
+                if key in seen:
+                    continue
+                seen.add(key)
+                yield entry
+
+        try:
+            if previous is not None:
+                # 旧版 .txt 读侧仍支持：换清单前先留一份可读备份。
+                try:
+                    save(previous, legacy_target)
+                except OSError as exc:
+                    raise SourceError("生成旧清单备份失败",
+                                      detail=str(exc)) from exc
+                for entry in list(entries()):
+                    if str(entry.get("name") or "").lower() == legacy_name.lower():
+                        self.account.delete_file(entry["id"])
+                legacy_info = self.account.upload(legacy_target, folder_id)
+                returned = str(legacy_info.get("name") or "")
+                if returned.lower() != legacy_name.lower():
+                    if legacy_info.get("id"):
+                        try:
+                            self.account.delete_file(legacy_info["id"])
+                        except OnlineError:
+                            pass
+                    raise SourceError("旧清单备份被网盘改名，已停止切换")
+
+            # 备份已就位，才允许删旧 .cfg；此时即使进程被杀，读侧还能读 .txt。
+            for entry in list(entries()):
+                if str(entry.get("name") or "").lower() == legacy_name.lower():
+                    continue          # 过渡备份保留到新 .cfg 成功
+                if not self.account.delete_file(entry["id"]):
                     raise SourceError("旧 manifest 删除失败")
+            removed_old = True
             for name in MANIFEST_NAMES:
                 cloud_files.pop(name.lower(), None)
+
             info = self.account.upload(target, folder_id)
             returned = str(info.get("name") or "")
             if returned and returned.lower() != MANIFEST_NAME.lower():
@@ -447,18 +496,29 @@ class Publisher:
                     pass
                 raise SourceError("manifest 上传后被改名，云端可能残留同名文件")
         except (OnlineError, OSError):
-            # 新 manifest 没上去：把旧的原样传回去，别让云端“没有 manifest”
-            if previous_manifest is not None:
-                self._restore_manifest(previous_manifest, folder_id, pack_dir,
+            # 新清单没上去：旧 .cfg 若已删，恢复它；.txt 备份保留作为兜底。
+            if removed_old and previous is not None:
+                self._restore_manifest(previous, folder_id, pack_dir,
                                        cloud_files)
             raise
+
         cloud_files[str(returned or MANIFEST_NAME).lower()] = info
+        # 新 .cfg 已确认，清掉过渡用的 .txt 备份；清不掉也不影响读取（优先 .cfg）。
+        if legacy_info is not None:
+            try:
+                if legacy_info.get("id"):
+                    self.account.delete_file(legacy_info["id"])
+                cloud_files.pop(legacy_name.lower(), None)
+            except OnlineError as exc:
+                self._log(f"清理旧清单备份失败（不影响读取）：{exc}", "WARNING")
         self._log("云端 manifest 已更新", "SUCCESS")
         return saved
 
     def _restore_manifest(self, previous: dict, folder_id: int, pack_dir: str,
                           cloud_files: dict) -> None:
         """发布失败时恢复旧 manifest（旧文件还在，玩家仍可下载旧版）。"""
+        if not previous or not previous.get("files"):
+            raise SourceError("云端没有可恢复的清单，请立即重新发布")
         try:
             from .manifest import save
             target = os.path.join(pack_dir, MANIFEST_NAME)

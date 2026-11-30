@@ -39,7 +39,8 @@ import urllib.request
 from urllib.parse import urlsplit
 
 from . import acw
-from .errors import AuthError, NetworkError, OnlineError, SourceError
+from .errors import (AuthError, CancelledError, NetworkError,
+                     OnlineError, SourceError)
 
 UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
       "(KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36")
@@ -107,7 +108,8 @@ class _UploadBody:
     """流式 multipart 请求体：prefix + 文件 + suffix，带进度回调。"""
 
     def __init__(self, prefix: bytes, file_path: str, suffix: bytes,
-                 progress=None):
+                 progress=None, cancel=None):
+        self.cancel = cancel
         self.prefix = prefix
         self.suffix = suffix
         self.path = file_path
@@ -153,6 +155,8 @@ class _UploadBody:
                 return b""
 
     def _tick(self, count: int) -> None:
+        if self.cancel is not None and self.cancel():
+            raise CancelledError("上传已取消")
         self._sent += count
         if self.progress is not None:
             self.progress(self._sent, self.length)
@@ -504,7 +508,7 @@ class LanzouAccount:
              f"Content-Type: {ctype}\r\n\r\n").encode("utf-8"),
         ])
         suffix = f"\r\n--{boundary}--\r\n".encode("utf-8")
-        body = _UploadBody(prefix, path, suffix, progress)
+        body = _UploadBody(prefix, path, suffix, progress, cancel)
 
         # 2026 起上传接口是 /html5up.php（老的 /fileup.php 已经 404），
         # 目标文件夹靠表单字段 folder_id_bb_n 指定
