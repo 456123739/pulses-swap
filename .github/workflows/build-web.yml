@@ -58,6 +58,10 @@ jobs:
           if (-not (Test-Path "dist/PulsesSwap/_internal/pulses_web/web/dist/index.html")) {
             throw "前端产物没有打进 exe 目录"
           }
+          if (-not (Test-Path "dist/PulsesSwap/_internal/curl_cffi/_wrapper.pyd")) {
+            throw "curl_cffi native wrapper 没有打进 Windows 产物"
+          }
+          python -c "import curl_cffi; from curl_cffi import requests; print('curl_cffi', curl_cffi.__version__)"
           Write-Host ("exe: {0:N1} MB" -f ((Get-Item $exe).Length / 1MB))
       - name: Windows WebView 实操自测
         shell: pwsh

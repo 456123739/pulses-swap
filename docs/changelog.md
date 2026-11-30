@@ -1,5 +1,12 @@
 # 更新日志
 
+## v3.3.8（2026-11-30）· 网络回退与挑战页最终加固
+
+- curl_cffi stream/TLS 异常会切换到 urllib 重试；urllib fallback 保留完整请求头。
+- AJAX HTTP 403 先解 acw 挑战再分类；gzip challenge 页先解压并拒绝写成文件。
+- 空文件下载明确失败，防止 HTML/挑战页被当成成功文件。
+- Windows CI 显式检查 curl_cffi native wrapper 被打进产物。
+
 ## v3.3.7（2026-11-30）· 蓝奏网络鲁棒性补强
 
 - curl_cffi TLS 指纹失败时自动回退标准 urllib；回退 POST 保留完整 Content-Type/X-Requested-With 头。

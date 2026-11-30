@@ -184,12 +184,13 @@ class LanzouShare:
             headers["X-Requested-With"] = "XMLHttpRequest"
         if self._session is not None:
             # 交给 impersonate 生成完整浏览器头；覆盖 UA 会破坏 TLS/UA 一致性
-            headers.pop("User-Agent", None)
+            curl_headers = dict(headers)
+            curl_headers.pop("User-Agent", None)
             try:
                 resp = self._session.request(
                     "POST" if data is not None else "GET", url,
                     data=data if data is not None else None,
-                    headers=headers, timeout=timeout or self.timeout,
+                    headers=curl_headers, timeout=timeout or self.timeout,
                     allow_redirects=True)
             except Exception as exc:          # curl_cffi errors
                 # TLS impersonation 失败时退回 urllib；服务端请求失败仍由
@@ -616,9 +617,10 @@ class LanzouShare:
                                     {"Accept": "*/*",
                                      "Accept-Encoding": "identity"})
             if self._session is not None:
-                headers.pop("User-Agent", None)
+                curl_headers = dict(headers)
+                curl_headers.pop("User-Agent", None)
                 try:
-                    with self._session.stream("GET", url, headers=headers,
+                    with self._session.stream("GET", url, headers=curl_headers,
                                               timeout=max(self.timeout, 120)) as resp:
                         ctype = (resp.headers.get("Content-Type") or "").lower()
                         if resp.status_code >= 400 or "text/html" in ctype:
@@ -650,7 +652,13 @@ class LanzouShare:
                 except (CancelledError, SourceError, NetworkError):
                     raise
                 except Exception as exc:          # noqa: BLE001
-                    raise NetworkError(f"下载中断: {exc}", retryable=True) from exc
+                    # curl_cffi 的 native TLS/stream 失败时降级到标准库，
+                    # 不要让一次 TLS 指纹故障直接结束整个下载。
+                    self._session = None
+                    if self.log:
+                        self.log(f"浏览器传输失败，改用标准网络栈重试：{exc}",
+                                 verbose=True)
+                    continue
             req = urllib.request.Request(url, headers=headers)
             try:
                 resp = self._op.open(req, timeout=max(self.timeout, 120))
@@ -658,13 +666,15 @@ class LanzouShare:
                 body = b""
                 try:
                     body = exc.read()
+                    if "gzip" in (exc.headers.get("Content-Encoding") or "").lower() and body[:2] == b"\x1f\x8b":
+                        body = gzip.decompress(body)
                 except Exception:
                     pass
+                if self._solve_challenge(url, body):
+                    continue
                 if exc.code >= 500:
                     raise NetworkError(f"下载失败（HTTP {exc.code}）",
                                        retryable=True) from exc
-                if self._solve_challenge(url, body):
-                    continue
                 raise SourceError(f"下载失败（HTTP {exc.code}）",
                                   detail=url) from exc
             except (urllib.error.URLError, TimeoutError, OSError) as exc:
@@ -674,8 +684,13 @@ class LanzouShare:
             with resp:
                 ctype = (resp.headers.get("Content-Type") or "").lower()
                 encoding = (resp.headers.get("Content-Encoding") or "").lower()
-                if "text/html" in ctype and "gzip" not in encoding:
+                if "text/html" in ctype:
                     body = resp.read()
+                    if "gzip" in encoding and body[:2] == b"\x1f\x8b":
+                        try:
+                            body = gzip.decompress(body)
+                        except OSError:
+                            pass
                     if self._solve_challenge(url, body):
                         continue
                     text = body.decode("utf-8", "replace")

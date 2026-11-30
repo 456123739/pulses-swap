@@ -54,6 +54,11 @@ for _icon_name in ("icon.ico", "icon.png", "icon.icns"):
         datas.append((str(_icon_path), "."))
 
 hiddenimports = collect_submodules("tkinterdnd2") + ["watchdog.observers", "PIL._tkinter_finder"]
+try:
+    datas += collect_data_files("curl_cffi")
+    hiddenimports += collect_submodules("curl_cffi")
+except Exception:
+    pass
 
 # online/ 是与 pulses/ 并列的顶层包，显式列出来最稳
 # （它在 pulses/ui/online.py 里是 try 导入，隐式分析有可能漏）
