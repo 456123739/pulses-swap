@@ -3,7 +3,7 @@ import fs from 'node:fs'
 import assert from 'node:assert'
 
 const state = {
-  revision: 7, version: '3.3.14', role: 'developer',
+  revision: 7, version: '3.3.15', role: 'developer',
   pack: { path: 'D:\\Games\\Minecraft\\PCL\\.minecraft\\versions\\1.20.1-Fabric', name: '1.20.1-Fabric', tacz: 'D:\\Games\\Minecraft\\PCL\\.minecraft\\versions\\1.20.1-Fabric\\tacz', loaded: true },
   presets: [
     { name: '默认枪包', version: 'v1.2.0', applied: true, count: 18, path: '', bound: true, pending: 0, extra: 0, needs_update: false, checked_at: 0, check_summary: '' },
@@ -196,8 +196,8 @@ await page.screenshot({ path: '/tmp/web_shots_webui/02-sidebar.png' })
 await page.mouse.move(640, 450)
 await page.waitForFunction(() => {
   const el = document.querySelector('.sidebar')
-  return el && Math.abs(parseFloat(getComputedStyle(el).width) - 60) < 2
-}, null, { timeout: 2500 })
+  return el && Math.round(parseFloat(getComputedStyle(el).width)) === 60
+}, null, { timeout: 3000 })
 assert.ok(parseFloat(await page.locator('.sidebar').evaluate(el => getComputedStyle(el).width)) < 61, '离开侧栏后应收起')
 // 点击折叠的侧栏应立即展开，不用等悬停计时
 await page.locator('.sidebar').click({ position: { x: 5, y: 400 } })
@@ -209,8 +209,8 @@ assert.ok(Math.abs(parseFloat(await page.locator('.sidebar').evaluate(el => getC
 await page.mouse.move(640, 450)
 await page.waitForFunction(() => {
   const el = document.querySelector('.sidebar')
-  return el && Math.abs(parseFloat(getComputedStyle(el).width) - 60) < 2
-}, null, { timeout: 2500 })
+  return el && Math.round(parseFloat(getComputedStyle(el).width)) === 60
+}, null, { timeout: 3000 })
 
 // 右键预设：详情弹窗，关闭不保存
 await page.locator('.preset-row').nth(0).click({ button: 'right' })

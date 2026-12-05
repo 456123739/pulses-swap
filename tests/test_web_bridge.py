@@ -123,7 +123,7 @@ class WebBridgeTests(unittest.TestCase):
                           side_effect=lambda path: {"path": str(path)}):
             out = self.ctrl.open_import_folder("default")
         self.assertEqual(out["kind"], "tacz")
-        self.assertEqual(Path(out["path"]), tacz)
+        self.assertEqual(Path(out["path"]).resolve(), tacz.resolve())
         (tacz / "new.zip").write_bytes(b"new")
         self.ctrl._on_tacz_changed()
         names = [g["name"] for g in self.ctrl.state()["gunpacks"]]
