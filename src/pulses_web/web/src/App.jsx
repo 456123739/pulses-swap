@@ -1135,6 +1135,8 @@ function Manage({ snap, actions, busy, tab = 'overview', onTab, publishNotes = '
             <Icon name="upload" size={17} />上传到云端</button>}
           {advanced && <button className="btn action-secondary" disabled={!selected || !url || busy}
             onClick={() => actions.check(selected.name)}><Icon name="refresh" size={17} />检查差异</button>}
+          {isDeveloper && selectedBound && <button className="btn action-secondary" data-testid="repair-manifest-overview"
+            disabled={!selected || busy} onClick={() => actions.repairManifest(selected.name)}><Icon name="refresh" size={17} />修复云端清单</button>}
           {advanced && isDeveloper && <button className="btn action-secondary" disabled={!selected || busy}
             onClick={() => actions.publishPlan(selected.name)}><Icon name="upload" size={17} />仅生成计划</button>}
         </div>

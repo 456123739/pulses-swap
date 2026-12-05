@@ -304,6 +304,25 @@ class OnlineService:
         except Exception:
             pass
 
+    def _log_fields(self, event: str, level: str = "INFO", **fields) -> None:
+        """一行式结构化日志：只带关键字段，列表最多展示 6 项。"""
+        if not self.log:
+            return
+
+        def short(value):
+            if isinstance(value, dict):
+                bits = [f"{k}:{short(v)}" for k, v in list(value.items())[:6]]
+                return "{" + ",".join(bits) + ("…}" if len(value) > 6 else "}")
+            if isinstance(value, (list, tuple, set)):
+                values = list(value)
+                bits = [short(item) for item in values[:6]]
+                return "[" + ",".join(bits) + ("…]" if len(values) > 6 else "]")
+            text = str(value).replace("\n", " ").replace("\r", " ")
+            return text[:120] + ("…" if len(text) > 120 else "")
+
+        self._log(event + " " + " ".join(
+            f"{key}={short(value)}" for key, value in fields.items()), level)
+
     # ------------------------------------------------------------------
     # 源配置
     # ------------------------------------------------------------------
@@ -401,8 +420,10 @@ class OnlineService:
             raise SourceError(
                 "云端还没有发布内容",
                 hint="让发布者先发布一次；或检查分享链接是不是这个预设的。")
-        valid: list[tuple[int, int, dict]] = []
+        valid: list[tuple[int, int, int, dict, str, int]] = []
         errors: list[str] = []
+        self._log_fields("cloud.manifest.candidates", count=len(candidates),
+                         names=[str(item.get("name") or "?") for item in candidates])
         for index, found in enumerate(candidates):
             try:
                 raw = share.fetch_bytes(found["file_id"],
@@ -413,7 +434,8 @@ class OnlineService:
                     text, fmt="cfg" if str(found.get("name") or "").lower().endswith(".cfg")
                     else "")
                 valid.append((int(data.get("generation") or 0),
-                              len(data.get("files") or []), -index, data))
+                              len(data.get("files") or []), -index, data,
+                              str(found.get("name") or ""), len(raw)))
             except UnicodeDecodeError as exc:
                 errors.append(f"{found.get('name')}: 不是 UTF-8 文本（{exc}）")
             except ManifestError as exc:
@@ -421,16 +443,48 @@ class OnlineService:
             except Exception as exc:                # noqa: BLE001
                 errors.append(f"{found.get('name')}: {exc}")
         if not valid:
+            self._log("云端 manifest 全部读取失败：" + "；".join(errors[:5]),
+                      "ERROR")
             raise ManifestError(
                 "云端 manifest 损坏，无法读取",
                 detail="；".join(errors[:3]) or "没有可用的 manifest",
                 hint="如果确认云端枪包没被改动，可以用“修复云端清单”只重建清单。")
         valid.sort(key=lambda item: (item[0], item[1], item[2]), reverse=True)
+        chosen = valid[0]
+        self._log_fields("cloud.manifest.selected", file=chosen[4],
+                         bytes=chosen[5], schema=chosen[3].get("schema"),
+                         version=chosen[3].get("version"),
+                         generation=chosen[0], files=chosen[1],
+                         sha256=(chosen[3].get("manifest_sha256") or "-")[:16])
         if len(candidates) > 1:
-            self._log(f"云端有 {len(candidates)} 个 manifest 候选，"
-                      f"选用 generation {valid[0][0]}、{valid[0][1]} 个条目的有效版本",
-                      "WARNING")
-        return valid[0][3]
+            self._log_fields("cloud.manifest.multiple", "WARNING",
+                             count=len(candidates), chosen=chosen[4],
+                             generation=chosen[0], files=chosen[1])
+        # 把 manifest 声明的云端文件与分享页实际文件对一遍，专门暴露
+        # “清单有、文件没有”或“文件有、清单空”的现场。
+        try:
+            actual = [item for item in share.list_files()
+                      if not is_manifest_name(item.get("name"))]
+            actual_names = {str(item.get("name") or "").lower()
+                            for item in actual}
+            declared = {str(entry.get("cloud") or entry.get("path") or "").lower()
+                        for entry in (chosen[3].get("files") or [])}
+            missing = sorted(declared - actual_names)
+            if not declared and actual:
+                self._log_fields("cloud.files", "ERROR", actual=len(actual),
+                                 manifest_refs=0,
+                                 sample=[str(item.get("name") or "")
+                                         for item in actual[:6]])
+            elif missing:
+                self._log_fields("cloud.files", "ERROR", actual=len(actual),
+                                 manifest_refs=len(declared),
+                                 missing=missing[:8])
+            else:
+                self._log_fields("cloud.files", actual=len(actual),
+                                 manifest_refs=len(declared))
+        except Exception as exc:                    # noqa: BLE001
+            self._log(f"云端文件核对失败：{exc}", "WARNING")
+        return chosen[3]
 
     def _fetch_manifest_bounded(self, share: LanzouShare,
                                 timeout: float = 25.0) -> dict:
@@ -540,16 +594,19 @@ class OnlineService:
         """
         manifest_path = paths.local_manifest_path(self.db_path, ref.name)
         existed = os.path.isfile(manifest_path)
+        self._log_fields("local.manifest.check", path=manifest_path,
+                         exists=existed)
         cache = hashing.HashCache(paths.cache_path(self.db_path, ref.root),
                                   root=ref.root)
         entries = hashing.scan_local(ref.root, cache, should_stop=should_stop)
         saved = self.save_local_manifest(ref.name, entries)
+        self._log_fields("local.manifest.write",
+                         "INFO" if saved else "ERROR",
+                         path=manifest_path, existed=existed,
+                         entries=len(entries), saved=saved)
         if not existed:
-            if saved:
-                self._log(f"本地预设没有 manifest，已现场扫描并保存："
-                          f"{ref.name}（{len(entries)} 项）", "INFO")
-            else:
-                self._log(f"本地预设 manifest 保存失败：{ref.name}", "WARNING")
+            self._log_fields("local.manifest.rebuilt", preset=ref.name,
+                             entries=len(entries))
         return entries
 
     def inspect_share(self, url: str, password: str = "") -> dict:
@@ -585,6 +642,10 @@ class OnlineService:
         source_error = ""
         last_error: OnlineError | None = None
         phase("连接云端…")
+        self._log_fields("check.start", preset=ref.name, local_root=ref.root,
+                         local_manifest=paths.local_manifest_path(
+                             self.db_path, ref.name),
+                         role=role)
         # 保留旧参数供调用方兼容，但任何云端检查都必须实时读取。
         # 本地哈希缓存仍可复用；历史云端 manifest 不能证明当前远端内容。
         # 主链接 + 备用链接一共只给 45 秒：别在一个源上吊死
@@ -594,8 +655,15 @@ class OnlineService:
             if remaining < 4:
                 break
             try:
+                self._log(f"读取云端源：{share.share_url}", "INFO", verbose=True)
                 cloud = self._fetch_manifest_bounded(
                     share, timeout=min(25.0, remaining))
+                self._log_fields("cloud.manifest.downloaded",
+                                 source=share.share_url,
+                                 version=cloud.get("version") or "-",
+                                 generation=cloud.get("generation") or 0,
+                                 files=len(cloud.get("files") or []),
+                                 sha256=(cloud.get("manifest_sha256") or "-")[:16])
                 self._mark_active(ref.name, share.share_url)
                 self._save_cloud_manifest(ref.name, cloud)
                 self._touch_source(ref.name, cloud)
@@ -618,13 +686,66 @@ class OnlineService:
                     hint="请发布者用新版重新发布后再同步；不要跳过校验。")
         phase("扫描本地文件…")
         local = self.scan(ref)
+        local_paths = {str(e.get("path") or "").lower() for e in local}
+        cloud_paths = {str(e.get("path") or "").lower()
+                       for e in (cloud.get("files") or [])}
+        if cloud_paths - local_paths:
+            self._log_fields("compare.cloud_only_paths", "WARNING",
+                             count=len(cloud_paths - local_paths),
+                             sample=sorted(cloud_paths - local_paths)[:6])
+        if local_paths - cloud_paths:
+            self._log_fields("compare.local_only_paths", "WARNING",
+                             count=len(local_paths - cloud_paths),
+                             sample=sorted(local_paths - cloud_paths)[:6])
+        self._log_fields("compare.entries", cloud=len(cloud_paths),
+                         local=len(local_paths),
+                         cloud_sample=[str(e.get("path") or "")
+                                       for e in (cloud.get("files") or [])[:4]],
+                         local_sample=[str(e.get("path") or "")
+                                       for e in local[:4]])
         plan = diff.compare(local, cloud, role=role,
                             app_version=self.app_version,
                             max_file_size=max_file_size)
+        counts = plan.counts()
+        if not local:
+            self._log(f"本地扫描到 0 项：{ref.root}（检查预设是否已应用，文件可能还在 tacz）",
+                      "ERROR")
+        if not (cloud.get("files") or []):
+            self._log("云端 manifest 的 files 数组为空：云端可能只有空清单，"
+                      "或读取到了旧的空清单", "ERROR")
+        self._log_fields("compare.done", local=len(local),
+                         cloud=len(cloud.get("files") or []),
+                         counts=counts, summary=plan.summary())
+        for action, label in ((diff.DOWNLOAD, "待下载"),
+                              (diff.UPLOAD, "待上传"),
+                              (diff.ASK_DELETE_LOCAL, "本地多余"),
+                              (diff.DELETE_CLOUD, "云端多余"),
+                              (diff.SKIP, "一致")):
+            items = [i.path for i in plan.items if i.action == action]
+            if items:
+                self._log(f"比对明细 · {label} {len(items)}："
+                          + ", ".join(items[:8])
+                          + (" …" if len(items) > 8 else ""), "INFO")
+        if counts.get(diff.ASK_DELETE_LOCAL) or counts.get(diff.DELETE_CLOUD):
+            local_only = [i.path for i in plan.items
+                          if i.action == diff.ASK_DELETE_LOCAL]
+            cloud_only = [i.path for i in plan.items
+                          if i.action == diff.DELETE_CLOUD]
+            if local_only:
+                self._log("仅本地存在（云端清单未包含）："
+                          + ", ".join(local_only[:8]), "WARNING")
+            if cloud_only:
+                self._log("仅云端存在（本地清单未包含）："
+                          + ", ".join(cloud_only[:8]), "WARNING")
         plan.offline = offline
         plan.source_error = source_error
         plan._cloud_snapshot = json.dumps(cloud, sort_keys=True, ensure_ascii=False)
         plan._local_snapshot = json.dumps(local, sort_keys=True, ensure_ascii=False)
+        self._log_fields("publish.plan", preset=ref.name,
+                         local=len(local), cloud=len(cloud.get("files") or []),
+                         counts=plan.counts(), summary=plan.summary(),
+                         cloud_version=plan.cloud_version,
+                         cloud_generation=plan.cloud_generation)
         return plan
 
     # ------------------------------------------------------------------
@@ -650,6 +771,11 @@ class OnlineService:
         result = SyncResult(preset=ref.name,
                             version=plan.cloud_version,
                             generation=plan.cloud_generation)
+        self._log_fields("sync.start", preset=ref.name,
+                         cloud_version=plan.cloud_version,
+                         generation=plan.cloud_generation,
+                         downloads=len(downloads), removals=len(removals),
+                         counts=plan.counts())
 
         staging = paths.staging_dir(self.db_path, ref.name)
         shutil.rmtree(staging, ignore_errors=True)
@@ -692,10 +818,18 @@ class OnlineService:
             # 取消时只装好了一部分：不能把版本/manifest 推进到云端。
             self._finish(ref, plan, result,
                          all_ok=not result.failed and not result.cancelled)
+            self._log_fields("sync.result", preset=ref.name, ok=result.ok,
+                             installed=len(result.installed),
+                             removed=len(result.removed),
+                             failed=len(result.failed),
+                             bytes=result.bytes_downloaded)
             return result
         except CancelledError:
             # 取消不是失败：把已经装好的部分如实报出去，让界面能显示进度
             result.cancelled = True
+            self._log_fields("sync.result", preset=ref.name, ok=False,
+                             cancelled=True, installed=len(result.installed),
+                             failed=len(result.failed))
             return result
         finally:
             shutil.rmtree(staging, ignore_errors=True)
@@ -1535,6 +1669,13 @@ class OnlineService:
         finally:
             shutil.rmtree(staging, ignore_errors=True)
 
+        self._log_fields("publish.result", preset=ref.name, ok=result.ok,
+                         version=result.version, generation=result.generation,
+                         uploaded=len(result.uploaded),
+                         deleted=len(result.deleted),
+                         failed=len(result.failed),
+                         bytes=result.bytes_uploaded,
+                         manifest_files=len((result.manifest or {}).get("files") or []))
         if result.ok:
             # 发布成功后本地版本也跟着走，下次一键发布不会回退成旧版本号
             try:
