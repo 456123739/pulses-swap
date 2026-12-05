@@ -86,6 +86,8 @@ class Api:
             "preset.apply": self._job("preset.apply"),
             "preset.import": self._job("preset.import"),
             "preset.detach": lambda p: self._controller.detach_preset(p["name"]),
+            "preset.open_import": lambda p: self._controller.open_import_folder(
+                p["name"]),
             "preset.reorder": lambda p: self._controller.reorder_presets(
                 p.get("order") or []),
             "preset.gunpacks": lambda p: {"gunpacks": self._controller.gunpacks()},
@@ -101,6 +103,8 @@ class Api:
             "app.selftest.curl": lambda p: self.selftest_curl(),
             "online.test": lambda p: self._controller.test_source(
                 p.get("url", ""), p.get("password", "")),
+            "online.manifest.repair.plan": lambda p: self._controller.repair_manifest_plan(
+                p.get("name", "")),
             "online.cloud.browse": lambda p: self._controller.cloud_browse(
                 p.get("path", "")),
             "online.cloud.mkdir": lambda p: self._controller.cloud_mkdir(
@@ -111,6 +115,7 @@ class Api:
             "online.cloud.share": lambda p: self._controller.cloud_share(
                 p.get("path") or "/"),
             "online.cloud.upload": self._job("online.cloud.upload"),
+            "online.cloud.download": self._job("online.cloud.download"),
             "online.cloud.delete": lambda p: self._controller.cloud_delete(
                 p.get("kind", "file"), p.get("id"), p.get("path") or ""),
             "online.account.state": lambda p: self._controller.account_state(),
@@ -177,6 +182,21 @@ class Api:
         except Exception as exc:                     # noqa: BLE001
             return {"ok": False, "error": {"code": "DIALOG_ERROR",
                                            "message": f"无法打开选择器：{exc}"}}
+
+    def save_file(self, filename: str = "") -> dict:
+        """选择下载保存位置（另存为对话框）。"""
+        if self._window is None:
+            return {"ok": False, "error": {"code": "NO_WINDOW",
+                                           "message": "窗口尚未就绪"}}
+        try:
+            import webview
+            result = self._window.create_file_dialog(
+                webview.FileDialog.SAVE, save_filename=str(filename or ""))
+            path = str(result[0]) if result else ""
+            return {"ok": True, "data": {"path": path}}
+        except Exception as exc:                     # noqa: BLE001
+            return {"ok": False, "error": {"code": "DIALOG_ERROR",
+                                           "message": f"无法打开保存框：{exc}"}}
 
     def pick_folder(self) -> dict:
         if self._window is None:
@@ -331,6 +351,15 @@ class Api:
                 job = self._jobs.submit("导入枪包",
                                        lambda ctx: self._controller.import_gunpacks(
                                            name, paths, ctx))
+            elif method == "online.cloud.download":
+                path = params.get("path", "/")
+                file_id = params.get("id")
+                file_name = params.get("name", "")
+                dest = params.get("dest", "")
+                job = self._jobs.submit(
+                    "下载云端文件",
+                    lambda ctx: self._controller.cloud_download(
+                        path, file_id, file_name, dest, ctx))
             elif method == "online.cloud.upload":
                 path = params.get("path", "/")
                 paths = params.get("paths") or []
@@ -394,6 +423,11 @@ class Api:
                 job = self._jobs.submit("打开数据库",
                                        lambda ctx: {"state": self._controller.set_database(path)},
                                        cancelable=False)
+            elif method == "online.manifest.repair.run":
+                name = params.get("name", "")
+                job = self._jobs.submit("修复云端清单",
+                                       lambda ctx: self._controller.repair_manifest(
+                                           name, ctx))
             elif method == "online.publish.run":
                 name = params.get("name", "")
                 job = self._jobs.submit("发布预设",

@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import Icon from './Icons.jsx'
 import Hint from './Hint.jsx'
-import { invoke, pickFiles } from '../bridge.js'
+import { invoke, pickFiles, saveFile } from '../bridge.js'
 
 /** 云端盘：按真实网盘结构浏览 / 搜索 / 上传 / 分享 / 删除，尽量接近网页版。 */
 export default function CloudFiles({ snap, actions, busy }) {
@@ -115,6 +115,15 @@ export default function CloudFiles({ snap, actions, busy }) {
       actions.startJob('online.cloud.upload', { path, paths }, '上传云端文件')
     } catch (err) { actions.toast(err.message, 'error') }
   }
+  const download = async (file) => {
+    try {
+      const dest = await saveFile(file.name)
+      if (!dest) return
+      actions.startJob('online.cloud.download',
+        { path, id: file.id, name: file.name, dest }, `下载 ${file.name}`)
+    } catch (err) { actions.toast(err.message, 'error') }
+  }
+
   const mkdir = () => actions.prompt('新建云端文件夹', '文件夹名', '', async (name) => {
     if (!name?.trim()) throw new Error('文件夹名不能为空')
     await invoke('online.cloud.mkdir', { parent: path, name: name.trim() })
@@ -222,6 +231,7 @@ export default function CloudFiles({ snap, actions, busy }) {
               <span role="cell" className="muted">{file.size || '—'}</span>
               <span role="cell" className="muted">{file.time || '—'}</span>
               <span role="cell" className="cloud-actions">
+                <button className="text-btn" onClick={() => download(file)}>下载</button>
                 {snap.role === 'developer' && <button className="text-btn danger-text"
                   onClick={() => actions.cloudDelete('file', file.id, file.name)}>删除</button>}
                 {snap.role !== 'developer' && <span className="muted">只读</span>}
@@ -241,6 +251,7 @@ export default function CloudFiles({ snap, actions, busy }) {
             <div><span>文件 ID</span><strong>#{peek.id}</strong></div>
           </div>
           <div className="button-row">
+            <button className="btn small primary" onClick={() => download(peek)}>下载文件</button>
             <button className="btn small ghost" onClick={async () => {
               try { await navigator.clipboard.writeText(peek.name); actions.toast('文件名已复制', 'success') }
               catch { actions.toast('复制失败', 'warning') }

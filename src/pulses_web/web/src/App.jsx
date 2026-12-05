@@ -3,7 +3,7 @@ import { AnimatePresence, Reorder, motion, useDragControls } from 'motion/react'
 import Icon from './components/Icons.jsx'
 import Hint from './components/Hint.jsx'
 import CloudFiles from './components/CloudFiles.jsx'
-import { hasBridge, invoke, pickFiles, pickFolder, subscribe, whenReady } from './bridge.js'
+import { hasBridge, invoke, pickFolder, subscribe, whenReady } from './bridge.js'
 
 const EMPTY = {
   version: '', role: 'player',
@@ -106,6 +106,12 @@ function Sidebar({ page, onNavigate, role, loggedIn, expanded, setExpanded, vers
     <aside className={`sidebar ${expanded ? 'expanded' : ''}`}
       onMouseEnter={hoverIn} onMouseLeave={hoverOut}
       onPointerMove={scheduleExpand}
+      onClick={() => {
+        // 点击折叠侧栏（背景或导航）立即展开，不用等停稳计时。
+        if (expanded) return
+        clearTimers()
+        setExpanded(true)
+      }}
       onFocusCapture={(event) => {
         // 鼠标点击也会聚焦按钮；若此时立刻展开，按钮会在 pointerdown/up 之间变形导致点击丢失。
         // 只对键盘焦点（:focus-visible）展开。
@@ -166,6 +172,7 @@ function Modal({ modal, onClose }) {
   const [cloudPath, setCloudPath] = useState('')
   const [uploadVersion, setUploadVersion] = useState('')
   const [uploadNotes, setUploadNotes] = useState('')
+  const [repairAck, setRepairAck] = useState(false)
   const [error, setError] = useState('')
   const [pending, setPending] = useState(false)
   const submitted = useRef(false)
@@ -173,7 +180,7 @@ function Modal({ modal, onClose }) {
   const previousFocus = useRef(null)
   useEffect(() => {
     setValue(modal?.value || ''); setPassword(''); submitted.current = false
-    setError(''); setPending(false)
+    setRepairAck(false); setError(''); setPending(false)
     if (!modal) return undefined
     previousFocus.current = document.activeElement
     const timer = setTimeout(() => cardRef.current?.focus(), 0)
@@ -193,12 +200,17 @@ function Modal({ modal, onClose }) {
   if (!modal) return null
   const submit = async () => {
     if (submitted.current || pending) return
+    if (modal.kind === 'repair' && !repairAck) {
+      setError('请先勾选“我已确认云端枪包没有被修改过”')
+      return
+    }
     const callback = modal.onConfirm
     const payload = modal.kind === 'login'
       ? { username: value, password }
       : modal.kind === 'cloudadd' ? { url: value, password }
       : modal.kind === 'preset' ? { name: presetName.trim(), version: presetVersion.trim() }
       : modal.kind === 'upload' ? { cloud_path: cloudPath.trim(), version: uploadVersion.trim(), notes: uploadNotes.trim() }
+      : modal.kind === 'repair' ? modal.plan
       : value
     setError('')
     setPending(true)
@@ -296,10 +308,35 @@ function Modal({ modal, onClose }) {
             <p className="modal-hint">点击“保存修改”后生效；关闭窗口不会保存。</p>
           </>
         )}
+        {modal.kind === 'repair' && modal.plan && (
+          <>
+            <div className="preset-detail-meta">
+              <span className="pill success">名称一一对应</span>
+              <span>{modal.plan.local_count} 个本地枪包</span>
+              <span>{modal.plan.cloud_count} 个云端文件</span>
+            </div>
+            <div className="repair-meta">
+              <div><span>云端路径</span><strong>{modal.plan.cloud_path || '—'}</strong></div>
+              <div><span>清单版本</span><strong>{modal.plan.version || '—'}</strong></div>
+            </div>
+            <p className="modal-hint">只会上传一份新的 manifest，不会上传、删除或改名任何枪包文件。</p>
+            <div className="repair-files">
+              {(modal.plan.files || []).map((file) => (
+                <div className="repair-file" key={file.path}>
+                  <strong>{file.path}</strong><span>{file.cloud}</span>
+                </div>
+              ))}
+            </div>
+            <label className="repair-confirm">
+              <input type="checkbox" checked={repairAck} onChange={(e) => setRepairAck(e.target.checked)} />
+              我已确认云端枪包没有被修改过，和本地一致
+            </label>
+          </>
+        )}
         {error && <p className="modal-error" role="alert">{error}</p>}
         <div className="modal-actions">
           <button className="btn ghost" onClick={onClose}>取消</button>
-          <button className="btn primary" disabled={pending} onClick={submit}>{pending ? '处理中…' : (modal.confirm || '确定')}</button>
+          <button className="btn primary" disabled={pending || (modal.kind === 'repair' && !repairAck)} onClick={submit}>{pending ? '处理中…' : (modal.confirm || '确定')}</button>
         </div>
       </motion.div>
     </div>
@@ -430,7 +467,7 @@ function nextStepOf(snap) {
     return { tone: 'todo', title: '选一个预设', text: '从左边的预设列表点一个，就能看到它的枪包和操作。', cta: '', action: '' }
   }
   if (!(selected.count > 0)) {
-    return { tone: 'warn', title: '这个预设还没有枪包', text: '先点「导入枪包」选 .zip 或文件夹；空预设不能替换，否则会把 tacz 清空。', cta: '导入枪包', action: 'import' }
+    return { tone: 'warn', title: '这个预设还没有枪包', text: '先点「导入枪包」打开 TACZ 文件夹，把枪包拖进去；空预设不能替换，否则会把 tacz 清空。', cta: '导入枪包', action: 'import' }
   }
   const pending = (selected.pending || 0) + (selected.extra || 0)
   const lastOp = selected.last_op
@@ -853,12 +890,12 @@ function Home({ snap, actions, busy, publishNotes = '' }) {
                 <div className="detail-row"><span>版本</span><strong>{selected.version}</strong>
                   <button className="text-btn" onClick={() => actions.prompt('修改版本号', '版本号', selected.version, (v) => actions.saveVersion(selected.name, v))}>修改</button></div>
                 <div className="detail-row"><span>枪包</span>
-                  <button className="text-btn" data-testid="import-gunpacks" disabled={selected.applied || busy}
-                    title={selected.applied ? '已应用到游戏，先点「收回」再导入' : '从电脑里选 .zip 或枪包文件夹'}
+                  <button className="text-btn" data-testid="import-gunpacks" disabled={busy}
+                    title={selected.applied ? '打开 TACZ 文件夹，放入枪包后自动刷新' : '打开预设文件夹，放入枪包后点刷新'}
                     onClick={() => actions.importGunpacks(selected.name)}>导入枪包
                     <Hint text={selected.applied
-                      ? '这个预设已经写进游戏了。先点下面的「收回」，再导入新枪包。'
-                      : '选 .zip 或文件夹，软件会把它们复制进这个预设；同名的会跳过，不动游戏里的文件。'} /></button>
+                      ? '直接打开 TACZ 文件夹；把 .zip 或枪包文件夹拖进去，软件会检测文件变化并刷新列表。'
+                      : '这个预设还没应用到游戏，会打开它自己的预设文件夹；放好后点“刷新”。'} /></button>
                   {selected.applied && <button className="text-btn danger-text" data-testid="detach-preset"
                     disabled={busy} onClick={() => actions.detach(selected.name)}>收回
                     <Hint text="把枪包从 tacz 拿回预设目录，游戏里会变回没有枪包的状态；文件不会丢。" /></button>}</div>
@@ -868,7 +905,7 @@ function Home({ snap, actions, busy, publishNotes = '' }) {
                 <div className="gunpack-list">
                   {snap.gunpacks.length === 0 ? <div className="gunpack-empty">
                     <strong>这个预设还没有枪包</strong>
-                    <span>点上面「导入枪包」选 .zip 或文件夹，或者从云端拉取别人做好的。</span>
+                    <span>点上面「导入枪包」打开 TACZ 文件夹，把枪包拖进去即可；也可以从云端拉取别人做好的。</span>
                     <button className="btn small" onClick={() => actions.importGunpacks(selected.name)}>导入枪包</button>
                   </div> : (
                     <AnimatePresence mode="popLayout" initial={false}>
@@ -1004,6 +1041,9 @@ function Manage({ snap, actions, busy, tab = 'overview', onTab, publishNotes = '
             {plan && <span className="pill">{plan.summary}</span>}
             <button className="btn small ghost" disabled={!selected || busy} onClick={() => actions.check(selected.name)}>检查当前预设</button>
             {isDeveloper && <button className="btn small" disabled={!selected || busy} onClick={() => actions.publishPlan(selected.name)}>生成发布计划</button>}
+            {isDeveloper && <button className="btn small ghost" data-testid="repair-manifest" disabled={!selected || !selectedBound || busy}
+              onClick={() => actions.repairManifest(selected.name)}>修复云端清单
+              <Hint text="仅当云端 manifest 损坏、且你确认云端枪包没被改动时使用。会先比对云端与本地全部文件名，一致才允许只上传 manifest。" /></button>}
           </div></div>
         {plan && plan.preset && plan.preset !== snap.selected &&
           <p className="auto-note warning-note">这份差异计划属于「{plan.preset}」，不是当前选中的「{snap.selected}”。
@@ -1206,7 +1246,7 @@ function Manage({ snap, actions, busy, tab = 'overview', onTab, publishNotes = '
           {(snap.online.binding?.history || []).length === 0
             ? <p className="muted pad">还没有发布记录</p>
             : (snap.online.binding.history || []).slice(0, 4).map((h, i) =>
-              <div className="history-row" key={i}><strong>{h.version || 'v—'}</strong><span>{h.at ? new Date(h.at * 1000).toLocaleDateString() : ''}</span><span>上传 {h.uploaded || 0}</span></div>)}
+              <div className="history-row" key={i}><strong>{h.version || 'v—'}</strong><span>{h.at ? new Date(h.at * 1000).toLocaleDateString() : ''}</span><span>{h.action === 'repair' ? '修复清单' : `上传 ${h.uploaded || 0}`}</span></div>)}
         </section>
         <section className="card"><div className="card-head"><div><span className="eyebrow">SAFE DEFAULTS</span><h2>软件如何自动决策</h2></div></div>
           <div className="safety-lines">
@@ -1686,11 +1726,12 @@ export default function App() {
 
   const importGunpacks = useCallback(async (name) => {
     try {
-      const paths = await pickFiles()
-      if (!paths.length) return
-      startJob('preset.import', { name, paths }, '导入枪包')
+      const data = await invoke('preset.open_import', { name })
+      showToast(data?.kind === 'tacz'
+        ? '已打开 TACZ 文件夹，放入枪包后会自动刷新'
+        : '已打开预设文件夹，放入枪包后点“刷新”即可', 'success')
     } catch (err) { showToast(err.message, 'error') }
-  }, [startJob, showToast])
+  }, [showToast])
 
   const bind = useCallback(async (name, url, password) => {
     if (!/^https?:\/\//i.test(String(url || '').trim())) {
@@ -1744,6 +1785,21 @@ export default function App() {
       },
     })
   }, [snap.presets, publishNew, startJob])
+  const repairManifest = useCallback(async (name) => {
+    if (busyRef.current) { showToast('上一个操作还在进行，等它结束再点', 'warning'); return }
+    try {
+      const plan = await invoke('online.manifest.repair.plan', { name })
+      if (!plan?.ok) {
+        const detail = [plan?.message, plan?.missing?.length ? `缺少：${plan.missing.join('、')}` : '',
+          plan?.extra?.length ? `多出：${plan.extra.join('、')}` : '',
+          plan?.duplicates?.length ? `重复：${plan.duplicates.join('、')}` : ''].filter(Boolean).join('；')
+        setModal({ kind: 'confirm', title: '无法修复云端清单', body: detail || '云端与本地文件名不一致', confirm: '知道了', onConfirm: async () => {} })
+        return
+      }
+      setModal({ kind: 'repair', title: '修复云端清单', plan, confirm: '上传清单',
+        onConfirm: async () => { startJob('online.manifest.repair.run', { name }, '修复云端清单') } })
+    } catch (err) { showToast(err.message, 'error') }
+  }, [showToast, startJob])
   const publishPlan = useCallback((name) => startJob('online.publish.plan', { name }, '生成发布计划'), [startJob])
   const publish = useCallback((name, version, notes, selection) => {
     if (!version?.trim()) { showToast('请填写版本号', 'warning'); return }
@@ -1860,7 +1916,7 @@ export default function App() {
         ? { ...m, details: { error: err.message } } : m))
     }
   }, [refresh, showToast])
-  const actions = { openPack, openCloud, startJob, reorderPresets, detach, cloudDelete, openTacz, clearCache, clearLogs, addFromCloud, openDatabase, select, createPreset, rename, delete: remove, saveVersion, apply, bind, unbind, check, sync, syncAuto, publishAuto, syncAllAuto, publishAllAuto, publishNew, openUpload, publishPlan, diagnose, publish, login, logout, updateSettings, switchRole, prompt, confirm, toast: showToast, navigate, cancelJob, presetDetails: openPresetDetail, importGunpacks }
+  const actions = { openPack, openCloud, startJob, reorderPresets, detach, cloudDelete, openTacz, clearCache, clearLogs, addFromCloud, openDatabase, select, createPreset, rename, delete: remove, saveVersion, apply, bind, unbind, check, sync, syncAuto, publishAuto, syncAllAuto, publishAllAuto, publishNew, openUpload, publishPlan, repairManifest, diagnose, publish, login, logout, updateSettings, switchRole, prompt, confirm, toast: showToast, navigate, cancelJob, presetDetails: openPresetDetail, importGunpacks }
   const animations = snap.settings?.animations !== false
   const pageEl = page === 'home' ? <Home snap={snap} actions={actions} busy={busy} publishNotes={publishNotes} />
     : page === 'manage' ? <Manage snap={snap} actions={actions} busy={busy} tab={manageTab} onTab={setManageTab} publishNotes={publishNotes} setPublishNotes={setPublishNotes} />

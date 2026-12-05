@@ -4,6 +4,7 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from pulses_web.api import Api, find_pack_root
 from pulses_web.controller import AppController
@@ -111,6 +112,23 @@ class WebBridgeTests(unittest.TestCase):
                 done = event
         self.assertIsNotNone(done)
         self.assertTrue(done["data"]["result"]["state"]["pack"]["loaded"])
+
+    def test_import_button_opens_tacz_and_watcher_refreshes(self):
+        pack = Path(self.tmp.name) / "pack-import"
+        tacz = pack / "tacz"
+        tacz.mkdir(parents=True)
+        (tacz / "old.zip").write_bytes(b"old")
+        self.ctrl.open_pack(str(pack))
+        with patch.object(AppController, "open_folder",
+                          side_effect=lambda path: {"path": str(path)}):
+            out = self.ctrl.open_import_folder("default")
+        self.assertEqual(out["kind"], "tacz")
+        self.assertEqual(Path(out["path"]), tacz)
+        (tacz / "new.zip").write_bytes(b"new")
+        self.ctrl._on_tacz_changed()
+        names = [g["name"] for g in self.ctrl.state()["gunpacks"]]
+        self.assertIn("new.zip", names)
+        self.assertIn("new.zip", self.ctrl.preset_manager.presets["default"]["gunpacks"])
 
     def test_drop_without_tacz_is_rejected(self):
         folder = Path(self.tmp.name) / "plain"

@@ -26,6 +26,20 @@ from .provider_lanzou import (LEGACY_MANIFEST_NAMES, MANIFEST_NAMES,
 from .provider_lanzou_account import is_allowed_upload
 
 
+def cloud_name_for(entry: dict, name: str | None = None) -> str:
+    """给每次上传一个带内容指纹的唯一云端文件名。
+
+    蓝奏对同名文件既可能改名、也可能直接存成两条同名记录；只用原文件名
+    会让玩家下到旧的那一条。带 sha 的名字永远唯一，manifest 指向它。
+    """
+    name = str(name or entry.get("path") or "upload.bin")
+    digest = str(entry.get("sha256") or "")[:8].lower()
+    stem, ext = os.path.splitext(name)
+    if digest:
+        return f"{stem}.{digest}{ext}"
+    return f"{stem}.pulses{ext}"
+
+
 @dataclass
 class PublishResult:
     ok: bool = False
@@ -252,6 +266,30 @@ class Publisher:
                   f"{result.generation}，{len(files)} 个文件）", "SUCCESS")
         return result
 
+    def repair_manifest(self, folder_id: int, manifest: dict,
+                        cloud_files: list[dict]) -> dict:
+        """只上传一份重建的 manifest，不碰任何枪包文件。
+
+        旧清单可能已经损坏到无法解析，所以不读取旧内容；先写一份
+        ``_pulses_manifest.txt`` 作为过渡备份，再换 ``_pulses_manifest.cfg``。
+        """
+        from .manifest import save
+        pack_dir = os.path.join(self.staging_dir, "repair")
+        shutil.rmtree(pack_dir, ignore_errors=True)
+        os.makedirs(pack_dir, exist_ok=True)
+        try:
+            target = os.path.join(pack_dir, MANIFEST_NAME)
+            saved = save(manifest, target)
+            mapping = {str(f.get("name") or "").lower(): f
+                       for f in cloud_files if f.get("name")}
+            # previous 传新清单本身：换成 .txt 备份，失败时仍能让玩家读到。
+            self._upload_manifest(saved, folder_id, pack_dir, mapping,
+                                  previous_manifest=saved,
+                                  cloud_list=cloud_files)
+            return saved
+        finally:
+            shutil.rmtree(pack_dir, ignore_errors=True)
+
     def _drop_uploads(self, ids) -> None:
         """清掉本次已上传但还没被 manifest 引用的文件（失败/取消时）。"""
         for file_id in ids:
@@ -297,16 +335,7 @@ class Publisher:
 
     # ------------------------------------------------------------------
     def _cloud_name_for(self, entry: dict, name: str) -> str:
-        """给每次上传一个带内容指纹的唯一云端文件名。
-
-        蓝奏对同名文件既可能改名、也可能直接存成两条同名记录；只用原文件名
-        会让玩家下到旧的那一条。带 sha 的名字永远唯一，manifest 指向它。
-        """
-        digest = str(entry.get("sha256") or "")[:8].lower()
-        stem, ext = os.path.splitext(name)
-        if digest:
-            return f"{stem}.{digest}{ext}"
-        return f"{stem}.pulses{ext}"
+        return cloud_name_for(entry, name)
 
     def _upload_one(self, item: diff.DiffItem, folder_id: int, pack_dir: str,
                     base_done: int, total_bytes: int, on_progress) -> dict:

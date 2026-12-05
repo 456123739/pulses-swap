@@ -546,6 +546,44 @@ class AppController:
         self._rev += 1
         return self.state()
 
+    def cloud_download(self, path: str, file_id, file_name: str,
+                       dest_path: str, ctx=None):
+        if not self.online:
+            raise RuntimeError("在线模块不可用")
+        return self.online.cloud_download(
+            path, file_id, file_name, dest_path,
+            on_progress=(lambda done, total, name: ctx.progress(
+                done / total * 100 if total else None, phase="download",
+                message=f"下载 {name}", current=done, total=total))
+            if ctx else None,
+            cancel=(lambda: ctx.cancelled) if ctx else None)
+
+    @_locked
+    def repair_manifest_plan(self, name: str):
+        """只读检查：云端/本地全部文件名是否一一对应。"""
+        if self.role != "developer":
+            raise PermissionError("只有开发者可以修复云端清单")
+        if not self.online:
+            raise RuntimeError("在线模块不可用")
+        return self.online.repair_manifest_plan(self._ref(name))
+
+    @_locked
+    def repair_manifest(self, name: str, ctx=None):
+        if self.role != "developer":
+            raise PermissionError("只有开发者可以修复云端清单")
+        if not self.online:
+            raise RuntimeError("在线模块不可用")
+        if ctx is not None:
+            ctx.progress(5, phase="repair", message="正在比对云端与本地枪包名称…")
+        out = self.online.repair_manifest(self._ref(name))
+        self._checks.pop(name, None)
+        self._clear_plans()
+        self._rev += 1
+        out["state"] = self.state()
+        if ctx is not None:
+            ctx.progress(100, phase="repair", message=out.get("message") or "修复完成")
+        return out
+
     @_locked
     def detach_preset(self, name: str):
         """把已应用的预设从 tacz 收回（不删文件），之后才能导入/删除。"""
@@ -709,12 +747,35 @@ class AppController:
         try:
             self.watcher = TaczWatcher(
                 self.tacz_path,
-                lambda: self.emit("watchdog.changed", {"tacz": str(self.tacz_path)}),
+                self._on_tacz_changed,
                 log_manager=None)
             self.watcher.start()
         except Exception as exc:
             self.watcher = None
             self.add_log(f"启动监视器失败: {exc}", "WARNING")
+
+    def _on_tacz_changed(self):
+        """tacz 里增删枪包后，立即把当前已应用预设的索引写回并通知界面刷新。"""
+        changed = []
+        try:
+            with self.lock:
+                if not self.preset_manager:
+                    return
+                for name, info in self.preset_manager.presets.items():
+                    if not info.get("applied"):
+                        continue
+                    before = set((info.get("gunpacks") or {}).keys())
+                    if self.preset_manager.update_preset_index(name, from_tacz=True):
+                        after = set((info.get("gunpacks") or {}).keys())
+                        if before != after:
+                            changed.append(name)
+                        self._checks.pop(name, None)
+                if changed:
+                    self._rev += 1
+        except Exception as exc:                     # noqa: BLE001
+            self.add_log(f"刷新 TACZ 文件变更失败：{exc}", "WARNING")
+        self.emit("watchdog.changed", {"tacz": str(self.tacz_path),
+                                       "presets": changed})
 
     def _stop_watcher(self):
         try:
@@ -862,6 +923,21 @@ class AppController:
         except Exception as exc:
             raise RuntimeError(f"无法打开文件夹：{exc}") from exc
         return {"path": str(target)}
+
+    @_locked
+    def open_import_folder(self, name: str):
+        """“导入枪包”只打开文件夹：已应用打开 tacz，未应用打开预设目录。"""
+        pm = self.preset_manager
+        if not pm or name not in pm.presets:
+            raise ValueError("预设不存在")
+        info = pm.presets[name]
+        applied = bool(info.get("applied"))
+        target = self.tacz_path if applied else Path(info["path"])
+        if not target or not Path(target).exists():
+            raise ValueError("枪包文件夹不存在，请重新加载整合包")
+        out = self.open_folder(str(target))
+        out["kind"] = "tacz" if applied else "preset"
+        return out
 
     def open_tacz(self):
         if not self.tacz_path:

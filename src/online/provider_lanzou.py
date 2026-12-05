@@ -54,9 +54,16 @@ MANIFEST_NAMES = (MANIFEST_NAME,) + LEGACY_MANIFEST_NAMES
 
 
 def is_manifest_name(name: str) -> bool:
-    """这个名字是不是云端 manifest（新版 .cfg 或旧版 .txt）。"""
+    """这个名字是不是云端 manifest（新版 .cfg 或旧版 .txt）。
+
+    网盘同名上传可能生成 ``_pulses_manifest(1).cfg``；这类副本也要识别，
+    否则会漏读新清单、或在修复时把它当成多余的枪包文件。
+    """
     lowered = str(name or "").lower()
-    return any(lowered == item.lower() for item in MANIFEST_NAMES)
+    stem, ext = os.path.splitext(lowered)
+    stem = re.sub(r"(?:\(\d+\)|（\d+）)$", "", stem)
+    candidate = stem + ext
+    return any(candidate == item.lower() for item in MANIFEST_NAMES)
 
 
 DOWNLOAD_CHUNK = 256 * 1024
@@ -445,14 +452,30 @@ class LanzouShare:
                 return item
         return None
 
+    def find_manifests(self) -> list[dict]:
+        """列出所有 manifest 候选（网盘可能留下同名重复文件）。
+
+        不能只用 ``{name: item}`` 去重：蓝奏同名上传可能保留多条记录，
+        最后一条未必是新的；调用方应逐个读取并选有效且 generation 最大的一份。
+        """
+        files = self.list_files()
+        rank = {name.lower(): index for index, name in enumerate(MANIFEST_NAMES)}
+
+        def rank_of(name: str) -> int:
+            lowered = str(name or "").lower()
+            stem, ext = os.path.splitext(lowered)
+            stem = re.sub(r"(?:\(\d+\)|（\d+）)$", "", stem)
+            return rank.get(stem + ext, 99)
+
+        found = [item for item in files
+                 if is_manifest_name(item.get("name"))]
+        found.sort(key=lambda item: rank_of(item.get("name")))
+        return found
+
     def find_manifest(self) -> dict | None:
         """按优先级找 manifest：新版 .cfg 优先，旧版 .txt 兜底。"""
-        by_name = {item["name"].lower(): item for item in self.list_files()}
-        for name in MANIFEST_NAMES:
-            found = by_name.get(name.lower())
-            if found is not None:
-                return found
-        return None
+        found = self.find_manifests()
+        return found[0] if found else None
 
     # ------------------------------------------------------------------
     # ③④⑤ 直链解析

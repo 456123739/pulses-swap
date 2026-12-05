@@ -37,6 +37,13 @@ export async function invoke(method, params = {}) {
   return result.data
 }
 
+export async function saveFile(filename = '') {
+  if (!window.pywebview?.api?.save_file) throw new Error('桌面桥接尚未就绪')
+  const result = await window.pywebview.api.save_file(filename)
+  if (!result?.ok) throw new Error(result?.error?.message || '无法打开保存对话框')
+  return result.data.path || ''
+}
+
 export async function pickFolder() {
   if (!window.pywebview?.api) throw new Error('桌面桥接尚未就绪')
   const result = await window.pywebview.api.pick_folder()

@@ -18,11 +18,12 @@ import threading
 import time
 from dataclasses import dataclass, field
 
-from . import diff, hashing, manifest as manifest_mod, paths, trash, updater
+from . import diff, hashing, manifest as manifest_mod, paths, repair as repair_mod, trash, updater
 from .downloader import Downloader
 from .errors import (AuthError, CancelledError, ManifestError, NetworkError,
                      OnlineError, SourceError)
-from .provider_lanzou import LanzouShare, is_manifest_name
+from .provider_lanzou import (LanzouShare, MANIFEST_NAME, format_size,
+                              is_manifest_name)
 from .provider_lanzou_account import LanzouAccount
 from .publisher import PublishResult, Publisher
 
@@ -280,6 +281,7 @@ class OnlineService:
         self.accounts = AccountStore(
             os.path.join(account_db, paths.ONLINE_DIRNAME, "account.json"))
         self._account: LanzouAccount | None = None
+        self._repair_plans: dict[str, dict] = {}
 
     # ------------------------------------------------------------------
     # 日志
@@ -391,27 +393,44 @@ class OnlineService:
     # manifest 缓存
     # ------------------------------------------------------------------
     def _fetch_manifest(self, share: LanzouShare) -> dict:
-        found = share.find_manifest()
-        if not found:
+        candidates = (share.find_manifests()
+                      if hasattr(share, "find_manifests")
+                      else [share.find_manifest()])
+        candidates = [item for item in candidates if item]
+        if not candidates:
             raise SourceError(
                 "云端还没有发布内容",
                 hint="让发布者先发布一次；或检查分享链接是不是这个预设的。")
-        raw = share.fetch_bytes(found["file_id"], raw_id=found["raw_id"],
-                                limit=MANIFEST_LIMIT)
-        try:
-            text = raw.decode("utf-8-sig")
-        except UnicodeDecodeError as exc:
-            raise ManifestError("云端 manifest 不是 UTF-8 文本",
-                                detail=str(exc)) from exc
-        try:
-            return manifest_mod.loads(
-                text, fmt="cfg" if found["name"].lower().endswith(".cfg")
-                else "")
-        except ManifestError:
-            raise
-        except Exception as exc:                    # noqa: BLE001
-            raise ManifestError("云端 manifest 读不出来",
-                                detail=str(exc)) from exc
+        valid: list[tuple[int, int, dict]] = []
+        errors: list[str] = []
+        for index, found in enumerate(candidates):
+            try:
+                raw = share.fetch_bytes(found["file_id"],
+                                        raw_id=found.get("raw_id"),
+                                        limit=MANIFEST_LIMIT)
+                text = raw.decode("utf-8-sig")
+                data = manifest_mod.loads(
+                    text, fmt="cfg" if str(found.get("name") or "").lower().endswith(".cfg")
+                    else "")
+                valid.append((int(data.get("generation") or 0),
+                              len(data.get("files") or []), -index, data))
+            except UnicodeDecodeError as exc:
+                errors.append(f"{found.get('name')}: 不是 UTF-8 文本（{exc}）")
+            except ManifestError as exc:
+                errors.append(f"{found.get('name')}: {exc}")
+            except Exception as exc:                # noqa: BLE001
+                errors.append(f"{found.get('name')}: {exc}")
+        if not valid:
+            raise ManifestError(
+                "云端 manifest 损坏，无法读取",
+                detail="；".join(errors[:3]) or "没有可用的 manifest",
+                hint="如果确认云端枪包没被改动，可以用“修复云端清单”只重建清单。")
+        valid.sort(key=lambda item: (item[0], item[1], item[2]), reverse=True)
+        if len(candidates) > 1:
+            self._log(f"云端有 {len(candidates)} 个 manifest 候选，"
+                      f"选用 generation {valid[0][0]}、{valid[0][1]} 个条目的有效版本",
+                      "WARNING")
+        return valid[0][3]
 
     def _fetch_manifest_bounded(self, share: LanzouShare,
                                 timeout: float = 25.0) -> dict:
@@ -1032,6 +1051,7 @@ class OnlineService:
             self.sources.remove(name)
         except Exception:
             pass
+        self._repair_plans.pop(name, None)
         for maker in (paths.cloud_manifest_path, paths.local_manifest_path):
             try:
                 os.unlink(maker(self.db_path, name))
@@ -1274,6 +1294,55 @@ class OnlineService:
         self._log(f"已新建云端文件夹：{path}", "SUCCESS")
         return {"path": path, "folder_id": folder_id}
 
+    def cloud_download(self, path: str, file_id: int, file_name: str,
+                       dest_path: str, *, on_progress=None,
+                       cancel=None) -> dict:
+        """把云端目录里的一个文件下载到用户选择的位置。"""
+        account = self._require_account()
+        clean = self._clean_cloud_path(path)
+        folder = account.find_path(clean)
+        if folder is None:
+            raise SourceError(f"云端文件夹不存在：{clean}")
+        listed = account.list_files(folder)
+        target = next((f for f in listed
+                       if str(f.get("id")) == str(file_id)
+                       and str(f.get("name")) == str(file_name)), None)
+        if target is None:
+            raise SourceError("云端文件已不存在或被改名，请刷新后重试")
+        share = account.folder_share(folder)
+        if not share.get("url"):
+            raise SourceError("取不到这个目录的分享链接，无法下载")
+        reader = LanzouShare(share["url"], share.get("password", ""),
+                             log=self.log, sleep=self.sleep)
+        found = None
+        for item in reader.list_files():
+            if str(item.get("name")) == str(file_name):
+                found = item
+                break
+        if found is None:
+            raise SourceError("分享页里找不到这个文件，可能刚被删除")
+        dest = os.path.abspath(str(dest_path))
+        os.makedirs(os.path.dirname(dest) or ".", exist_ok=True)
+        expected = 0
+        try:
+            from .provider_lanzou import parse_size
+            expected = parse_size(str(found.get("size") or "0"))
+        except Exception:                            # noqa: BLE001
+            pass
+
+        def progress(done, total):
+            if callable(on_progress):
+                on_progress(done, total or expected, file_name)
+
+        size = reader.download(found["file_id"], dest,
+                               raw_id=found.get("raw_id"),
+                               progress=progress, cancel=cancel,
+                               expected_size=expected)
+        self._log(f"已下载云端文件：{file_name}（{format_size(size)}）",
+                  "SUCCESS")
+        return {"path": dest, "size": size, "name": file_name,
+                "message": f"已下载 {file_name}"}
+
     def cloud_upload(self, path: str, local_paths, *, on_item=None,
                      on_progress=None, cancel=None) -> dict:
         """把本地文件/文件夹上传到指定云端文件夹（开发者专用）。
@@ -1501,6 +1570,129 @@ class OnlineService:
         self.sources.put(preset, record)
         if result.manifest:
             self._save_cloud_manifest(preset, result.manifest)
+
+    def _local_version(self, ref: PresetRef) -> str:
+        index_file = os.path.join(ref.path, "index.json")
+        try:
+            with open(index_file, "r", encoding="utf-8") as fh:
+                data = json.load(fh)
+            version = str(data.get("version") or "").strip()
+            if version:
+                return version
+        except (OSError, ValueError):
+            pass
+        version_file = os.path.join(ref.path, "version.txt")
+        try:
+            with open(version_file, "r", encoding="utf-8") as fh:
+                version = fh.read().strip()
+            if version:
+                return version
+        except OSError:
+            pass
+        record = self.sources.get(ref.name)
+        return str(record.get("last_version") or "v1.0.0")
+
+    def repair_manifest_plan(self, ref: PresetRef) -> dict:
+        """只读比对：云端全部文件名 vs 本地全部条目，供开发者确认后修复清单。"""
+        if ref.applied:
+            raise SourceError("这个预设已应用到游戏，先收回预设再修复云端清单")
+        account = self._require_account()
+        record = self.sources.get(ref.name)
+        cloud_path = str(record.get("cloud_path") or "").strip()
+        if not cloud_path:
+            raise SourceError("这个预设还没有绑定云端路径",
+                              hint="先上传到云端或填写云端路径。")
+        folder = account.find_path(cloud_path)
+        if folder is None:
+            raise SourceError("云端目录不存在，请检查绑定路径",
+                              detail=cloud_path)
+        try:
+            cloud_files = account.list_files(folder)
+        except OnlineError as exc:
+            raise NetworkError(f"读取云端文件失败：{exc}",
+                               retryable=True) from exc
+        entries = self.scan(ref)
+        version = self._local_version(ref)
+        generation = int(record.get("last_generation") or 0) or 1
+        plan = repair_mod.build_plan(
+            entries, cloud_files, preset=ref.name, version=version,
+            generation=generation,
+            min_app=str(record.get("last_min_app") or ""))
+        plan["cloud_path"] = cloud_path
+        plan["folder_id"] = folder
+        plan["_local_snapshot"] = json.dumps(entries, sort_keys=True,
+                                             ensure_ascii=False)
+        plan["_cloud_snapshot"] = json.dumps(
+            [{"id": f.get("id"), "name": f.get("name")} for f in cloud_files],
+            sort_keys=True, ensure_ascii=False)
+        self._repair_plans[ref.name] = plan
+        return plan
+
+    def repair_manifest(self, ref: PresetRef) -> dict:
+        """使用确认过的检查结果，只上传 manifest；任何变化都会拒绝。"""
+        plan = self._repair_plans.pop(ref.name, None)
+        if plan is None:
+            plan = self.repair_manifest_plan(ref)
+        if not plan.get("ok"):
+            detail = "；".join(
+                part for part in (
+                    "缺少：" + ", ".join(plan.get("missing") or []) if plan.get("missing") else "",
+                    "多出：" + ", ".join(plan.get("extra") or []) if plan.get("extra") else "",
+                    "重复：" + ", ".join(plan.get("duplicates") or []) if plan.get("duplicates") else "",
+                ) if part)
+            raise SourceError(plan.get("message") or "云端与本地文件不匹配",
+                              detail=detail,
+                              hint="先核对云端文件，清理多余/缺失项后再试。")
+        account = self._require_account()
+        record = self.sources.get(ref.name)
+        cloud_path = str(record.get("cloud_path") or "")
+        folder = int(plan["folder_id"])
+        # 上传前再列一次云端和本地：确认后任何变化都拒绝，防止覆盖错内容。
+        entries = self.scan(ref)
+        if plan.get("_local_snapshot") and plan["_local_snapshot"] != json.dumps(
+                entries, sort_keys=True, ensure_ascii=False):
+            raise SourceError("本地文件在确认后发生变化，请重新检查再修复")
+        cloud_files = account.list_files(folder)
+        cloud_snapshot = json.dumps(
+            [{"id": f.get("id"), "name": f.get("name")} for f in cloud_files],
+            sort_keys=True, ensure_ascii=False)
+        if plan.get("_cloud_snapshot") and plan["_cloud_snapshot"] != cloud_snapshot:
+            raise SourceError("云端文件在确认后发生变化，请重新检查再修复")
+        fresh = repair_mod.build_plan(
+            entries, cloud_files, preset=ref.name,
+            version=str(plan.get("version") or self._local_version(ref)),
+            generation=int(plan.get("generation") or 1),
+            min_app=str(record.get("last_min_app") or ""))
+        if not fresh.get("ok"):
+            raise SourceError(fresh.get("message") or "云端文件在确认后发生变化",
+                              detail="请重新检查后再修复。")
+        staging = paths.staging_dir(self.db_path, ref.name)
+        shutil.rmtree(staging, ignore_errors=True)
+        os.makedirs(staging, exist_ok=True)
+        publisher = Publisher(account, staging, ref.root, log=self.log)
+        try:
+            saved = publisher.repair_manifest(folder, fresh["manifest"], cloud_files)
+        finally:
+            shutil.rmtree(staging, ignore_errors=True)
+        generation = int(saved.get("generation") or plan.get("generation") or 0)
+        version = str(saved.get("version") or plan.get("version") or "")
+        record["last_version"] = version
+        record["last_generation"] = generation
+        record["last_manifest_repair"] = int(time.time())
+        history = list(record.get("history") or [])
+        history.insert(0, {"version": version, "generation": generation,
+                           "at": int(time.time()), "uploaded": 1,
+                           "bytes": len(json.dumps(saved, ensure_ascii=False).encode("utf-8")),
+                           "notes": "修复云端清单", "action": "repair"})
+        record["history"] = history[:20]
+        self.sources.put(ref.name, record)
+        self._save_cloud_manifest(ref.name, saved)
+        self._log(f"云端清单已修复：{ref.name}（{len(saved.get('files') or [])} 个条目）",
+                  "SUCCESS")
+        return {"ok": True, "version": version, "generation": generation,
+                "uploaded": [MANIFEST_NAME], "manifest": saved,
+                "cloud_path": cloud_path,
+                "message": f"云端清单已重建：{len(saved.get('files') or [])} 个文件名称一一对应"}
 
     def publish_history(self, preset: str) -> list[dict]:
         return list(self.sources.get(preset).get("history") or [])

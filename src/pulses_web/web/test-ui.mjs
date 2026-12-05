@@ -3,7 +3,7 @@ import fs from 'node:fs'
 import assert from 'node:assert'
 
 const state = {
-  revision: 7, version: '3.3.13', role: 'developer',
+  revision: 7, version: '3.3.14', role: 'developer',
   pack: { path: 'D:\\Games\\Minecraft\\PCL\\.minecraft\\versions\\1.20.1-Fabric', name: '1.20.1-Fabric', tacz: 'D:\\Games\\Minecraft\\PCL\\.minecraft\\versions\\1.20.1-Fabric\\tacz', loaded: true },
   presets: [
     { name: '默认枪包', version: 'v1.2.0', applied: true, count: 18, path: '', bound: true, pending: 0, extra: 0, needs_update: false, checked_at: 0, check_summary: '' },
@@ -53,6 +53,20 @@ await page.addInitScript((s) => {
   window.pywebview = { api: {
     async invoke(method, params) {
       window.__invokes.push([method, params])
+      if (method === 'online.cloud.browse') {
+        return { ok: true, data: { path: params.path || '/', folder_id: 1,
+          folders: [], files: [{ id: 9, name: 'cloud-pack.zip', size: '1.0 M', time: '2026-12-01' }] } }
+      }
+      if (method === 'preset.open_import') {
+        return { ok: true, data: { path: s.pack.tacz, kind: 'tacz' } }
+      }
+      if (method === 'online.manifest.repair.plan') {
+        return { ok: true, data: { ok: true, preset: '轻量生存', local_count: 2,
+          cloud_count: 2, matched_count: 2, version: 'v1.0.4', generation: 2,
+          cloud_path: 'PulsesSwap/轻量生存',
+          files: [{ path: 'a.zip', cloud: 'a.12345678.zip', type: 'zip' },
+                  { path: 'b.zip', cloud: 'b.87654321.zip', type: 'zip' }] } }
+      }
       if (method === 'preset.details') {
         return { ok: true, data: {
           name: params.name, version: 'v1.0.4', applied: false, count: 2,
@@ -88,6 +102,7 @@ await page.addInitScript((s) => {
       return { ok: true, data: JSON.parse(JSON.stringify(s)) }
     },
     async pick_folder() { return { ok: true, data: { path: s.pack.path } } },
+    async save_file(filename) { return { ok: true, data: { path: `/tmp/${filename || 'download.bin'}` } } },
     async handle_drop() { return { ok: true, data: {} } },
   } }
 }, state)
@@ -144,6 +159,9 @@ if (await hint.count()) {
 }
 // 新建的空预设要有“导入枪包”入口
 assert.ok(await page.locator('[data-testid="import-gunpacks"]').count(), '缺少导入枪包入口')
+await page.locator('[data-testid="import-gunpacks"]').click()
+await page.waitForTimeout(150)
+assert.ok(await page.evaluate(() => window.__invokes.some(([m]) => m === 'preset.open_import')), '导入枪包应直接打开文件夹')
 await page.locator('.preset-row').nth(1).click()
 await page.waitForTimeout(300)
 assert.equal(await page.locator('button.hero-primary').count(), 1)
@@ -181,6 +199,18 @@ await page.waitForFunction(() => {
   return el && Math.abs(parseFloat(getComputedStyle(el).width) - 60) < 2
 }, null, { timeout: 2500 })
 assert.ok(parseFloat(await page.locator('.sidebar').evaluate(el => getComputedStyle(el).width)) < 61, '离开侧栏后应收起')
+// 点击折叠的侧栏应立即展开，不用等悬停计时
+await page.locator('.sidebar').click({ position: { x: 5, y: 400 } })
+await page.waitForFunction(() => {
+  const el = document.querySelector('.sidebar')
+  return el && Math.abs(parseFloat(getComputedStyle(el).width) - 200) < 2
+}, null, { timeout: 1500 })
+assert.ok(Math.abs(parseFloat(await page.locator('.sidebar').evaluate(el => getComputedStyle(el).width)) - 200) < 2, '点击折叠侧栏应立即展开')
+await page.mouse.move(640, 450)
+await page.waitForFunction(() => {
+  const el = document.querySelector('.sidebar')
+  return el && Math.abs(parseFloat(getComputedStyle(el).width) - 60) < 2
+}, null, { timeout: 2500 })
 
 // 右键预设：详情弹窗，关闭不保存
 await page.locator('.preset-row').nth(0).click({ button: 'right' })
@@ -289,6 +319,16 @@ assert.ok((await page.locator('.plan-card .pill').innerText()).includes('待上�
 assert.equal(await page.getByText('待下载', { exact: false }).count(), 0, '开发者页出现待下载')
 assert.equal(await page.locator('.plan-card input[type=checkbox]').count(), 0, '默认模式仍有勾选框')
 assert.equal(await page.locator('.publish-row').count(), 0, '默认模式仍有版本号表单')
+assert.equal(await page.locator('[data-testid="repair-manifest"]').count(), 1, '开发者缺少修复云端清单入口')
+await page.locator('[data-testid="repair-manifest"]').click()
+await page.waitForTimeout(200)
+assert.equal(await page.locator('#modal-title').innerText(), '修复云端清单')
+assert.ok(await page.locator('.repair-confirm input').count(), '修复清单缺少确认勾选')
+assert.equal(await page.locator('.modal-card button.primary').isDisabled(), true, '未勾选确认不应允许上传')
+await page.locator('.repair-confirm input').check()
+assert.equal(await page.locator('.modal-card button.primary').isDisabled(), false, '勾选后应允许上传')
+await page.locator('.modal-actions button.ghost').click()
+await page.waitForTimeout(150)
 await page.locator('.manage-tabs button', { hasText: '总览' }).click()
 await page.waitForTimeout(300)
 await page.screenshot({ path: '/tmp/web_shots_webui/10-manage-1140.png' })
@@ -446,6 +486,15 @@ assert.equal(await emptyPage.locator('.home-grid .presets-card').count(), 1)
 await emptyPage.screenshot({ path: '/tmp/web_shots_webui/14-no-pack.png' })
 await emptyPage.close()
 
+// 云端文件列表必须能直接下载
+await page.locator('.nav-item').nth(1).click()
+await page.waitForTimeout(500)
+await page.locator('.manage-tabs button', { hasText: '云端文件' }).click()
+await page.waitForTimeout(500)
+assert.ok(await page.locator('.cloud-actions button', { hasText: '下载' }).count(), '云端文件缺少下载按钮')
+await page.locator('.cloud-actions button', { hasText: '下载' }).first().click()
+await page.waitForTimeout(250)
+assert.ok(await page.evaluate(() => window.__invokes.some(([m]) => m === 'online.cloud.download')), '下载按钮没有调用下载任务')
 assert.deepEqual(errors, [], JSON.stringify(errors))
 await browser.close()
 console.log('UI tests passed')
