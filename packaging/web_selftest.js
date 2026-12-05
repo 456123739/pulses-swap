@@ -42,7 +42,9 @@
     const sidebar = document.querySelector('.sidebar');
     sidebar?.dispatchEvent(new MouseEvent('mouseover', { bubbles: true, relatedTarget: document.body }));
     sidebar?.dispatchEvent(new MouseEvent('mouseenter', { bubbles: true }));
-    await sleep(500);
+    // 侧栏改为“停稳约 320ms 才展开”，合成事件需要补一个 pointermove 触发悬停意图。
+    sidebar?.dispatchEvent(new PointerEvent('pointermove', { bubbles: true }));
+    await sleep(750);
     check('sidebar.hover-manage', sidebar && Math.abs(parseFloat(getComputedStyle(sidebar).width) - 200) < 2, sidebar && getComputedStyle(sidebar).width);
     check('sidebar.role-switch', !!document.querySelector('.role-switch'));
     const rs = document.querySelector('.role-switch');

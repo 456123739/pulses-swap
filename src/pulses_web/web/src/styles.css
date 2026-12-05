@@ -47,7 +47,7 @@ button, .preset-row, .recent-row { -webkit-tap-highlight-color: transparent; }
   position: relative; z-index: 20; width: var(--side); height: 100%;
   background: var(--panel); border-right: 1px solid var(--divider);
   overflow: hidden; padding: 10px 8px 12px; display: flex; flex-direction: column;
-  transition: width 400ms var(--ease-spring), box-shadow 240ms var(--ease-out);
+  transition: width 240ms var(--ease-out), box-shadow 240ms var(--ease-out);
   will-change: width;
 }
 .sidebar.expanded { width: 200px; box-shadow: 12px 0 30px rgba(44, 62, 63, 0.06); }

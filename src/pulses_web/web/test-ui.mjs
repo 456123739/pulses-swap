@@ -3,7 +3,7 @@ import fs from 'node:fs'
 import assert from 'node:assert'
 
 const state = {
-  revision: 7, version: '3.3.12', role: 'developer',
+  revision: 7, version: '3.3.13', role: 'developer',
   pack: { path: 'D:\\Games\\Minecraft\\PCL\\.minecraft\\versions\\1.20.1-Fabric', name: '1.20.1-Fabric', tacz: 'D:\\Games\\Minecraft\\PCL\\.minecraft\\versions\\1.20.1-Fabric\\tacz', loaded: true },
   presets: [
     { name: '默认枪包', version: 'v1.2.0', applied: true, count: 18, path: '', bound: true, pending: 0, extra: 0, needs_update: false, checked_at: 0, check_summary: '' },
@@ -152,19 +152,35 @@ assert.equal(await page.locator('[data-testid="one-click-upload"]').count(), 1, 
 assert.equal((await page.locator('[data-testid="one-click-upload"]').innerText()).replace(/\s+/g, ' ').trim(), '一键上传 4')
 assert.ok(await page.locator('[data-testid="preset-update-轻量生存"]').count(), '预设条目缺少更新小按钮')
 const collapsed = await page.locator('.sidebar').evaluate(el => getComputedStyle(el).width)
-assert.equal(collapsed, '60px')
+assert.ok(parseFloat(collapsed) < 61, `折叠宽度 ${collapsed}`)
 assert.equal(await page.locator('.nav-item span').first().evaluate(el => getComputedStyle(el).display), 'block', '折叠态应显示两字标签')
 
+// 悬停意图：鼠标快速扫过侧栏不应展开
+const sidebarBox = await page.locator('.sidebar').boundingBox()
+await page.mouse.move(sidebarBox.x + 10, sidebarBox.y + 220)
+await page.waitForTimeout(90)
+await page.mouse.move(640, 450)
+await page.waitForTimeout(520)
+assert.ok(parseFloat(await page.locator('.sidebar').evaluate(el => getComputedStyle(el).width)) < 61, '快速扫过侧栏不应展开')
+// 停稳后才展开
 await page.locator('.sidebar').hover()
 await page.waitForFunction(() => {
   const el = document.querySelector('.sidebar')
   return el && Math.abs(parseFloat(getComputedStyle(el).width) - 200) < 2
 }, null, { timeout: 2500 })
 assert.ok(Math.abs(parseFloat(await page.locator('.sidebar').evaluate(el => getComputedStyle(el).width)) - 200) < 2, '侧栏展开宽度异常')
+await page.waitForFunction(() => {
+  const el = document.querySelector('.app')
+  return el && Math.abs(parseFloat(getComputedStyle(el).gridTemplateColumns.split(' ')[0]) - 200) < 2
+}, null, { timeout: 2500 })
 assert.ok(Math.abs(parseFloat(await page.locator('.app').evaluate(el => getComputedStyle(el).gridTemplateColumns.split(' ')[0])) - 200) < 2, '布局列宽异常')
 await page.screenshot({ path: '/tmp/web_shots_webui/02-sidebar.png' })
 await page.mouse.move(640, 450)
-await page.waitForTimeout(500)
+await page.waitForFunction(() => {
+  const el = document.querySelector('.sidebar')
+  return el && Math.abs(parseFloat(getComputedStyle(el).width) - 60) < 2
+}, null, { timeout: 2500 })
+assert.ok(parseFloat(await page.locator('.sidebar').evaluate(el => getComputedStyle(el).width)) < 61, '离开侧栏后应收起')
 
 // 右键预设：详情弹窗，关闭不保存
 await page.locator('.preset-row').nth(0).click({ button: 'right' })

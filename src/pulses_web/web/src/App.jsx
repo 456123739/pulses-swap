@@ -72,9 +72,54 @@ function Progress({ value, text }) {
 }
 
 function Sidebar({ page, onNavigate, role, loggedIn, expanded, setExpanded, version, onSwitchRole, pack, presetCount }) {
+  const expandTimer = useRef(0)
+  const collapseTimer = useRef(0)
+  const hovering = useRef(false)
+  const clearTimers = () => {
+    window.clearTimeout(expandTimer.current)
+    window.clearTimeout(collapseTimer.current)
+    expandTimer.current = 0
+    collapseTimer.current = 0
+  }
+  useEffect(() => clearTimers, [])
+  // 悬停意图：只有指针在侧栏里停稳约 320ms 才展开；扫过、持续移动都不展开。
+  // 离开后延迟收起，避免在边缘来回时反复抖动。
+  const scheduleExpand = () => {
+    if (expanded || !hovering.current) return
+    window.clearTimeout(expandTimer.current)
+    expandTimer.current = window.setTimeout(() => setExpanded(true), 320)
+  }
+  const hoverIn = () => {
+    hovering.current = true
+    window.clearTimeout(collapseTimer.current)
+    collapseTimer.current = 0
+  }
+  const hoverOut = () => {
+    hovering.current = false
+    window.clearTimeout(expandTimer.current)
+    expandTimer.current = 0
+    if (!expanded) return
+    window.clearTimeout(collapseTimer.current)
+    collapseTimer.current = window.setTimeout(() => setExpanded(false), 220)
+  }
   return (
     <aside className={`sidebar ${expanded ? 'expanded' : ''}`}
-      onMouseEnter={() => setExpanded(true)} onMouseLeave={() => setExpanded(false)}>
+      onMouseEnter={hoverIn} onMouseLeave={hoverOut}
+      onPointerMove={scheduleExpand}
+      onFocusCapture={(event) => {
+        // 鼠标点击也会聚焦按钮；若此时立刻展开，按钮会在 pointerdown/up 之间变形导致点击丢失。
+        // 只对键盘焦点（:focus-visible）展开。
+        if (!event.target.matches(':focus-visible')) return
+        clearTimers()
+        setExpanded(true)
+      }}
+      onBlurCapture={(event) => {
+        if (!event.currentTarget.contains(event.relatedTarget)) {
+          clearTimers()
+          hovering.current = false
+          setExpanded(false)
+        }
+      }}>
       <div className="brand-row">
         <div className="brand-mark"><img src="./logo-sw.png" alt="" /></div>
         <div className="brand-copy">

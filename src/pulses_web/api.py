@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import os
+import tempfile
 import threading
 import time
 from pathlib import Path
@@ -32,7 +33,14 @@ def find_pack_root(paths) -> Path | None:
             if not path.exists():
                 continue
             start = path if path.is_dir() else path.parent
+            system_temp = Path(tempfile.gettempdir()).resolve()
             for candidate in (start, *start.parents):
+                # 系统临时目录里常残留别人解压的 tacz；不能把整个 /tmp 当成整合包。
+                try:
+                    if candidate.resolve() == system_temp:
+                        continue
+                except OSError:
+                    pass
                 if (candidate / "tacz").is_dir():
                     return candidate
         except Exception:

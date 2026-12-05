@@ -45,7 +45,7 @@ except ImportError:
 
 
 # ==================== 常量定义 ====================
-VERSION = "3.3.12"
+VERSION = "3.3.13"
 AUTHOR = "NimShade"
 PROJECT_NAME = "Pulses Swap"
 
