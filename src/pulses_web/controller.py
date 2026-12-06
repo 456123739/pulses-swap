@@ -1004,8 +1004,13 @@ class AppController:
 
     def _ref(self, name: str):
         info = self.preset_manager.presets[name]
+        # 已应用的预设，枪包实际在 tacz；检查/比对必须扫内容目录，
+        # 否则会把“本地有 0 个枪包”误报成云端文件全部缺失。
+        root = info["path"]
+        if info.get("applied") and self.tacz_path:
+            root = str(self.tacz_path)
         return PresetRef(name=name, path=info["path"],
-                         root=info["path"], applied=bool(info.get("applied")))
+                         root=root, applied=bool(info.get("applied")))
 
     @_locked
     def auto_check(self, ctx=None):

@@ -652,8 +652,38 @@ class PresetManager:
             f"检测到 {len(applied)} 个预设都标记为已应用，已全部重置；"
             f"请重新选择要应用的预设", 'WARNING')
 
+    def _rebase_cached_paths(self):
+        """缓存里可能是旧整合包版本的绝对路径；按当前数据库目录重新定位。"""
+        changed = False
+        for name, info in list(self.presets.items()):
+            if not isinstance(info, dict):
+                continue
+            current = self.database_path / name
+            stored_raw = str(info.get("path") or "")
+            stored = Path(stored_raw) if stored_raw else None
+            try:
+                if stored is not None and not stored.is_absolute():
+                    stored = self.database_path / stored
+                same = (stored is not None and stored.exists()
+                        and current.exists()
+                        and stored.resolve() == current.resolve())
+            except OSError:
+                same = False
+            if current.exists() and not same:
+                info["path"] = str(current)
+                changed = True
+                self.log.log(
+                    f"预设路径已迁移到当前数据库：{name} "
+                    f"{stored_raw or '(空)'} -> {current}", "WARNING")
+            elif not current.exists() and stored is not None and not stored.exists():
+                self.log.log(f"预设目录不存在：{name}（缓存路径 {stored_raw}）",
+                             "ERROR")
+        if changed:
+            self.save_cache()
+
     def load_all_presets(self, use_cache: bool = True):
         if use_cache and self.load_from_cache():
+            self._rebase_cached_paths()
             self._normalize_applied()
             return
         self.presets = {}

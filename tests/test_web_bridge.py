@@ -119,6 +119,8 @@ class WebBridgeTests(unittest.TestCase):
         tacz.mkdir(parents=True)
         (tacz / "old.zip").write_bytes(b"old")
         self.ctrl.open_pack(str(pack))
+        ref = self.ctrl._ref("default")
+        self.assertEqual(Path(ref.root).resolve(), tacz.resolve())
         with patch.object(AppController, "open_folder",
                           side_effect=lambda path: {"path": str(path)}):
             out = self.ctrl.open_import_folder("default")
