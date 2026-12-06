@@ -367,6 +367,40 @@ class OnlineService:
     def is_bound(self, preset: str) -> bool:
         return bool((self.sources.get(preset).get("lanzou") or {}).get("url"))
 
+    def _refresh_account_share(self, preset: str) -> None:
+        """开发者已登录时，以账号里的 cloud_path 为准刷新分享链接。
+
+        发布失败/网盘残留后，旧的 bind 分享链接可能指向另一个目录；
+        继续读旧链接会表现成“云端没有发布内容”，但账号目录里其实有文件。
+        """
+        if not self._account:
+            return
+        record = self.sources.get(preset)
+        cloud_path = str(record.get("cloud_path") or "").strip()
+        if not cloud_path:
+            return
+        try:
+            folder = self._account.find_path(cloud_path)
+            if folder is None:
+                return
+            share = self._account.folder_share(folder)
+            url = str(share.get("url") or "").strip()
+            if not url:
+                return
+            old = str((record.get("lanzou") or {}).get("url") or "")
+            if url != old:
+                self._log_fields("cloud.share.refresh", preset=preset,
+                                 old=old, new=url)
+            record.setdefault("lanzou", {})
+            record["lanzou"]["url"] = url
+            record["lanzou"]["password"] = str(share.get("password") or "")
+            record["share_url"] = url
+            record["share_password"] = str(share.get("password") or "")
+            record["folder_id"] = folder
+            self.sources.put(preset, record)
+        except Exception as exc:                     # noqa: BLE001
+            self._log(f"刷新账号目录分享链接失败：{exc}", "WARNING")
+
     def _share_candidates(self, preset: str) -> list[LanzouShare]:
         """主链接 + 备用链接；上次成功的排最前（多源降级）。"""
         lanzou = self.sources.get(preset).get("lanzou") or {}
@@ -648,6 +682,9 @@ class OnlineService:
                          role=role)
         # 保留旧参数供调用方兼容，但任何云端检查都必须实时读取。
         # 本地哈希缓存仍可复用；历史云端 manifest 不能证明当前远端内容。
+        # 开发者有账号时，先用账号里的 cloud_path 校准分享链接；
+        # 旧 bind 链接可能指向旧目录，会误报“云端没有发布内容”。
+        self._refresh_account_share(ref.name)
         # 主链接 + 备用链接一共只给 45 秒：别在一个源上吊死
         deadline = time.monotonic() + 45.0
         for share in self._share_candidates(ref.name):
@@ -1735,8 +1772,6 @@ class OnlineService:
 
     def repair_manifest_plan(self, ref: PresetRef) -> dict:
         """只读比对：云端全部文件名 vs 本地全部条目，供开发者确认后修复清单。"""
-        if ref.applied:
-            raise SourceError("这个预设已应用到游戏，先收回预设再修复云端清单")
         account = self._require_account()
         record = self.sources.get(ref.name)
         cloud_path = str(record.get("cloud_path") or "").strip()
@@ -1827,6 +1862,7 @@ class OnlineService:
                            "notes": "修复云端清单", "action": "repair"})
         record["history"] = history[:20]
         self.sources.put(ref.name, record)
+        self._refresh_account_share(ref.name)
         self._save_cloud_manifest(ref.name, saved)
         self._log(f"云端清单已修复：{ref.name}（{len(saved.get('files') or [])} 个条目）",
                   "SUCCESS")

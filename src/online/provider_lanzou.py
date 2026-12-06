@@ -60,8 +60,10 @@ def is_manifest_name(name: str) -> bool:
     否则会漏读新清单、或在修复时把它当成多余的枪包文件。
     """
     lowered = str(name or "").lower()
-    stem, ext = os.path.splitext(lowered)
-    stem = re.sub(r"(?:\(\d+\)|（\d+）)$", "", stem)
+    # 有的网盘/下载器会把副本号放在扩展名后：_pulses_manifest.cfg(1)
+    whole = re.sub(r"(?:\s*\(\d+\)|\s*（\d+）)$", "", lowered)
+    stem, ext = os.path.splitext(whole)
+    stem = re.sub(r"(?:\s*\(\d+\)|\s*（\d+）)$", "", stem)
     candidate = stem + ext
     return any(candidate == item.lower() for item in MANIFEST_NAMES)
 
@@ -397,6 +399,7 @@ class LanzouShare:
         seen_items: set[str] = set()
         page = 1
         retried = False
+        page_retry = 0
         while page <= 50:
             payload = {"lx": 2, "fid": params["fid"], "uid": params["uid"],
                        "puid": params["puid"], "pg": page, "rep": 0,
@@ -405,10 +408,16 @@ class LanzouShare:
             try:
                 data = self._post_json(
                     f"{self.host}/filemoreajax.php?file={params['fid']}",
-                    payload)
+                    payload, referer=self.share_url)
+                zt = str(data.get("zt"))
                 info = str(data.get("info") or data.get("inf") or "")
-                if "请刷新" in info:
-                    # 蓝奏返回的是 JSON 里的“请刷新”，不是挑战页；刷新分享页令牌重试。
+                if "请刷新" in info or zt == "4":
+                    # 蓝奏分页连续请求会触发风控，表现为“请刷新，重试0”。
+                    # 先等一会儿重试当前页；只有第一页仍失败才刷新令牌。
+                    if page > 1 and page_retry < 2:
+                        page_retry += 1
+                        self._sleep(1.4 * page_retry)
+                        continue
                     raise _StaleToken("token 过期")
             except _StaleToken:
                 if retried:
@@ -416,17 +425,18 @@ class LanzouShare:
                                       hint="稍后再试。")
                 retried = True
                 if self.log:
-                    self.log(f"分享页令牌过期，刷新后重试：{self.share_url}",
+                    self.log(f"分享页令牌过期，刷新后重试第 {page} 页：{self.share_url}",
                              verbose=True)
+                # 只刷新令牌，保留已取到的页，并从当前页重试；
+                # 不能回到第 1 页，否则会重复抓取并把分页卡死。
                 params = self._load_params(force=True)
-                page = 1
-                collected.clear()
                 continue
 
-            zt = data.get("zt")
-            if zt not in (1, 2):
+            if zt not in ("1", "2"):
                 raise self._error_from(data)
-            items = data.get("text") or []
+            items = data.get("text")
+            if not isinstance(items, list):
+                items = []
             added = 0
             for item in items:
                 raw_id = str(item.get("id") or "")
@@ -445,10 +455,16 @@ class LanzouShare:
             # 蓝奏分享页分页不保证“少于 50 条就是最后一页”：
             # 网页端也要点“加载更多”。必须继续按 pg 取，直到 zt==2
             # 或某一页没有新增（防止接口忽略 pg 导致死循环）。
-            if zt == 2 or not items or added == 0:
+            if zt == "2" or not items or added == 0:
                 break
             page += 1
+            page_retry = 0
+            # 蓝奏分页接口对连续请求有风控；给浏览器一点间隔。
+            self._sleep(0.9)
         self._files = sorted(collected, key=lambda x: x["name"].lower())
+        if self.log:
+            self.log(f"分享页分页完成：{len(self._files)} 个文件，"
+                     f"共请求 {page} 页", "INFO")
         return list(self._files)
 
     @staticmethod
@@ -485,6 +501,9 @@ class LanzouShare:
         found = [item for item in files
                  if is_manifest_name(item.get("name"))]
         found.sort(key=lambda item: rank_of(item.get("name")))
+        if self.log and not found:
+            self.log(f"分享页没有找到 manifest；文件数={len(files)}，"
+                     f"示例={[item.get('name') for item in files[:5]]}", "WARNING")
         return found
 
     def find_manifest(self) -> dict | None:

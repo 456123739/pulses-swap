@@ -81,6 +81,7 @@ class RepairPlanTest(unittest.TestCase):
     def test_manifest_copy_names_are_recognized(self):
         self.assertTrue(is_manifest_name("_pulses_manifest(1).cfg"))
         self.assertTrue(is_manifest_name("_pulses_manifest（1）.txt"))
+        self.assertTrue(is_manifest_name("_pulses_manifest.cfg(1)"))
         cloud = self.cloud + [{"name": "_pulses_manifest(1).cfg", "id": 8,
                                "size": "1 K"}]
         plan = build_plan(self.entries, cloud, preset="p", version="v1",

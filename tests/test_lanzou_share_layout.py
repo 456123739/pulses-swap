@@ -73,6 +73,23 @@ class PaginationTest(unittest.TestCase):
         self.assertEqual([f["name"] for f in files], ["a.zip", "b.zip", "c.zip"])
 
 
+class RateLimitPaginationTest(unittest.TestCase):
+    def test_page_two_refresh_message_retries_same_page(self):
+        share = LanzouShare("https://example.lanzoul.com/b123", retries=1,
+                            sleep=lambda _s: None)
+        params = {"fid": 1, "uid": 2, "puid": "x", "t": "t", "k": "k"}
+        responses = [
+            {"zt": 1, "text": [{"id": "i1", "name_all": "a.zip"}]},
+            {"zt": 4, "info": "请刷新，重试0", "text": 0},
+            {"zt": 1, "text": [{"id": "i2", "name_all": "b.zip"}]},
+            {"zt": 2, "info": "没有文件", "text": "没有文件"},
+        ]
+        with patch.object(share, "_load_params", return_value=params), \
+                patch.object(share, "_post_json", side_effect=responses):
+            files = share.list_files()
+        self.assertEqual([f["name"] for f in files], ["a.zip", "b.zip"])
+
+
 class StaleTokenRetryTest(unittest.TestCase):
     def test_list_files_refreshes_token_on_json_refresh_message(self):
         share = LanzouShare("https://example.lanzoul.com/b123", retries=1,
