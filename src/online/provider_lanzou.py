@@ -394,6 +394,7 @@ class LanzouShare:
             return list(self._files)
         params = self._load_params(force=refresh)
         collected: list[dict] = []
+        seen_items: set[str] = set()
         page = 1
         retried = False
         while page <= 50:
@@ -405,24 +406,35 @@ class LanzouShare:
                 data = self._post_json(
                     f"{self.host}/filemoreajax.php?file={params['fid']}",
                     payload)
+                info = str(data.get("info") or data.get("inf") or "")
+                if "请刷新" in info:
+                    # 蓝奏返回的是 JSON 里的“请刷新”，不是挑战页；刷新分享页令牌重试。
+                    raise _StaleToken("token 过期")
             except _StaleToken:
                 if retried:
                     raise SourceError("网盘令牌反复失效", retryable=True,
                                       hint="稍后再试。")
                 retried = True
+                if self.log:
+                    self.log(f"分享页令牌过期，刷新后重试：{self.share_url}",
+                             verbose=True)
                 params = self._load_params(force=True)
                 page = 1
                 collected.clear()
                 continue
 
             zt = data.get("zt")
-            if zt == 2:
-                break
-            if zt != 1:
+            if zt not in (1, 2):
                 raise self._error_from(data)
             items = data.get("text") or []
+            added = 0
             for item in items:
                 raw_id = str(item.get("id") or "")
+                key = str(item.get("name_all") or raw_id).lower()
+                if not key or key in seen_items:
+                    continue
+                seen_items.add(key)
+                added += 1
                 collected.append({
                     "name": str(item.get("name_all") or ""),
                     "size": str(item.get("size") or ""),
@@ -430,7 +442,10 @@ class LanzouShare:
                     "file_id": raw_id.split("?")[0],
                     "raw_id": raw_id,
                 })
-            if len(items) < 50:
+            # 蓝奏分享页分页不保证“少于 50 条就是最后一页”：
+            # 网页端也要点“加载更多”。必须继续按 pg 取，直到 zt==2
+            # 或某一页没有新增（防止接口忽略 pg 导致死循环）。
+            if zt == 2 or not items or added == 0:
                 break
             page += 1
         self._files = sorted(collected, key=lambda x: x["name"].lower())

@@ -55,3 +55,37 @@ class ShareLayoutTests(unittest.TestCase):
             params = LanzouShare._parse_share_page(html)
         self.assertEqual(params["fid"], "123")
         self.assertEqual(params["uid"], "456")
+
+class PaginationTest(unittest.TestCase):
+    def test_loads_pages_until_end(self):
+        share = LanzouShare("https://example.lanzoul.com/b123", retries=1,
+                            sleep=lambda _s: None)
+        params = {"fid": 1, "uid": 2, "puid": "x", "t": "t", "k": "k"}
+        responses = [
+            {"zt": 1, "text": [{"id": "i1", "name_all": "a.zip"},
+                               {"id": "i2", "name_all": "b.zip"}]},
+            {"zt": 1, "text": [{"id": "i3", "name_all": "c.zip"}]},
+            {"zt": 2, "text": []},
+        ]
+        with patch.object(share, "_load_params", return_value=params), \
+                patch.object(share, "_post_json", side_effect=responses):
+            files = share.list_files()
+        self.assertEqual([f["name"] for f in files], ["a.zip", "b.zip", "c.zip"])
+
+
+class StaleTokenRetryTest(unittest.TestCase):
+    def test_list_files_refreshes_token_on_json_refresh_message(self):
+        share = LanzouShare("https://example.lanzoul.com/b123", retries=1,
+                            sleep=lambda _s: None)
+        params = {"fid": 1, "uid": 2, "puid": "x", "t": "t", "k": "k"}
+        responses = [
+            {"zt": 0, "info": "请刷新"},
+            {"zt": 1, "text": [{"id": "i1", "name_all": "a.zip",
+                                "size": "1.0 M"}]},
+            {"zt": 2, "text": []},
+        ]
+        with patch.object(share, "_load_params", return_value=params), \
+                patch.object(share, "_post_json", side_effect=responses):
+            files = share.list_files()
+        self.assertEqual([f["name"] for f in files], ["a.zip"])
+        self.assertEqual(files[0]["size_bytes"], 1048576)
