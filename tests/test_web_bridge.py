@@ -132,6 +132,22 @@ class WebBridgeTests(unittest.TestCase):
         self.assertIn("new.zip", names)
         self.assertIn("new.zip", self.ctrl.preset_manager.presets["default"]["gunpacks"])
 
+    def test_cloud_only_gunpack_is_visible_in_list(self):
+        pack = Path(self.tmp.name) / "pack-cloud"
+        (pack / "tacz").mkdir(parents=True)
+        (pack / "tacz" / "local.zip").write_bytes(b"local")
+        self.ctrl.open_pack(str(pack))
+        self.ctrl._checks["default"] = {
+            "role": "player",
+            "by_name": {"cloud.zip": "cloud_only"},
+            "cloud_rows": [{"name": "cloud.zip", "path": "cloud.zip",
+                            "type": "zip", "size": 123, "file_count": 0,
+                            "target": ""}],
+        }
+        rows = self.ctrl._gunpacks_with_status()
+        cloud = next(row for row in rows if row["name"] == "cloud.zip")
+        self.assertEqual(cloud["status"], "cloud_only")
+
     def test_drop_without_tacz_is_rejected(self):
         folder = Path(self.tmp.name) / "plain"
         folder.mkdir()

@@ -337,13 +337,14 @@ class AppController:
         out = []
         for name, info in (raw or {}).items():
             if isinstance(info, dict):
-                out.append({"name": name, "type": info.get("type", ""),
+                out.append({"name": name, "path": name,
+                            "type": info.get("type", ""),
                             "size": info.get("size", 0),
                             "file_count": info.get("file_count", 1),
                             "target": info.get("target", "")})
             else:
-                out.append({"name": name, "type": "zip", "size": 0,
-                            "file_count": 1, "target": ""})
+                out.append({"name": name, "path": name, "type": "zip",
+                            "size": 0, "file_count": 1, "target": ""})
         return out
 
     def _load_online_state(self) -> None:
@@ -383,11 +384,24 @@ class AppController:
             counts[status] = counts.get(status, 0) + 1
             if item.display_name:
                 by_name[item.display_name] = status
+        cloud_rows = []
+        for item in getattr(plan, "items", []) or []:
+            if getattr(item, "local", None) is not None or getattr(item, "cloud", None) is None:
+                continue
+            cloud_rows.append({
+                "name": item.display_name,
+                "path": item.path,
+                "type": "folder" if item.is_folder else "zip",
+                "size": int(item.size or 0),
+                "file_count": 0,
+                "target": "",
+            })
         self._checks[name] = {
             "role": self.role,
             "at": int(time.time()),
             "status_counts": counts,
             "by_name": by_name,
+            "cloud_rows": cloud_rows,
             "summary": summary or (plan.summary() if plan is not None else ""),
         }
         self._save_online_state()
@@ -416,8 +430,23 @@ class AppController:
         rows = self.gunpacks()
         check = self._checks.get(self.selected) or {}
         by_name = check.get("by_name") or {}
+        existing = {str(row.get(key) or "").lower()
+                    for row in rows for key in ("name", "path")}
         for row in rows:
-            row["status"] = by_name.get(row["name"], "")
+            row["status"] = (by_name.get(row.get("name"))
+                             or by_name.get(row.get("path")) or "")
+        # 检查结果里“云端有、本地没有”的条目也要出现在枪包列表，
+        # 否则玩家只能看到缺失计数，看不到具体缺失了哪些枪包。
+        for extra in check.get("cloud_rows") or []:
+            name = str(extra.get("name") or "")
+            path = str(extra.get("path") or "")
+            keys = {value.lower() for value in (name, path) if value}
+            if not keys or keys & existing:
+                continue
+            row = dict(extra)
+            row["status"] = STATUS_CLOUD_ONLY
+            rows.append(row)
+            existing.update(keys)
         return rows
 
     def _gunpack_summary(self, rows=None) -> dict:
@@ -1065,11 +1094,24 @@ class AppController:
             by_name[entry["name"]] = entry["status"]
             tail = os.path.basename(str(entry["name"]).replace("\\", "/"))
             by_name.setdefault(tail, entry["status"])
+        cloud_rows = []
+        for entry in summary["items"]:
+            if entry.get("status") != STATUS_CLOUD_ONLY:
+                continue
+            cloud_rows.append({
+                "name": entry.get("name") or entry.get("path") or "",
+                "path": entry.get("path") or "",
+                "type": "folder" if entry.get("is_folder") else "zip",
+                "size": int(entry.get("size") or 0),
+                "file_count": 0,
+                "target": "",
+            })
         self._checks[name] = {
             "summary": summary["summary"],
             "counts": summary["counts"],
             "status_counts": summary["status_counts"],
             "by_name": by_name,
+            "cloud_rows": cloud_rows,
             "version": plan.cloud_version,
             "clean": plan.is_clean,
             "offline": plan.offline,

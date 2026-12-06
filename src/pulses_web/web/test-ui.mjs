@@ -3,7 +3,7 @@ import fs from 'node:fs'
 import assert from 'node:assert'
 
 const state = {
-  revision: 7, version: '3.3.19', role: 'developer',
+  revision: 7, version: '3.3.20', role: 'developer',
   pack: { path: 'D:\\Games\\Minecraft\\PCL\\.minecraft\\versions\\1.20.1-Fabric', name: '1.20.1-Fabric', tacz: 'D:\\Games\\Minecraft\\PCL\\.minecraft\\versions\\1.20.1-Fabric\\tacz', loaded: true },
   presets: [
     { name: '默认枪包', version: 'v1.2.0', applied: true, count: 18, path: '', bound: true, pending: 0, extra: 0, needs_update: false, checked_at: 0, check_summary: '' },
@@ -167,7 +167,7 @@ await page.waitForTimeout(300)
 assert.equal(await page.locator('button.hero-primary').count(), 1)
 // 入口检查：开发者端当前预设要有“一键上传”，预设条目要有上传小按钮
 assert.equal(await page.locator('[data-testid="one-click-upload"]').count(), 1, '开发者缺少一键上传')
-assert.equal((await page.locator('[data-testid="one-click-upload"]').innerText()).replace(/\s+/g, ' ').trim(), '一键上传 4')
+assert.equal((await page.locator('[data-testid="one-click-upload"]').innerText()).replace(/\s+/g, ' ').trim(), '一键上传 3')
 assert.ok(await page.locator('[data-testid="preset-update-轻量生存"]').count(), '预设条目缺少更新小按钮')
 const collapsed = await page.locator('.sidebar').evaluate(el => getComputedStyle(el).width)
 assert.ok(parseFloat(collapsed) < 61, `折叠宽度 ${collapsed}`)

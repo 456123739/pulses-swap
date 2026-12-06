@@ -454,6 +454,14 @@ const STATUS_LABELS = {
 const STATUS_ORDER = ['cloud_only', 'changed', 'local_only', 'blocked']
 
 
+function actionCount(item, role) {
+  const pending = Number(item?.pending) || 0
+  const extra = Number(item?.extra) || 0
+  // 开发者一键上传只处理待上传项；云端多余不会上传/删除。
+  // 玩家一键更新会按设置处理本地多余项，因此计入可操作数。
+  return role === 'developer' ? pending : pending + extra
+}
+
 // 根据当前状态给出"下一步该做什么"，用户不用自己判断。
 function nextStepOf(snap) {
   if (!snap.pack.loaded) {
@@ -469,7 +477,8 @@ function nextStepOf(snap) {
   if (!(selected.count > 0)) {
     return { tone: 'warn', title: '这个预设还没有枪包', text: '先点「导入枪包」打开 TACZ 文件夹，把枪包拖进去；空预设不能替换，否则会把 tacz 清空。', cta: '导入枪包', action: 'import' }
   }
-  const pending = (selected.pending || 0) + (selected.extra || 0)
+  const pending = Number(selected.pending) || 0
+  const extra = Number(selected.extra) || 0
   const lastOp = selected.last_op
   const lastFailed = lastOp && lastOp.ok === false
   if (snap.role === 'developer') {
@@ -485,6 +494,9 @@ function nextStepOf(snap) {
     if (pending > 0) {
       return { tone: 'todo', title: `有 ${pending} 项待上传`, text: '点「一键上传」，只传有变化的枪包，版本号自动 +1，云端多余文件保留。', cta: '一键上传', action: 'publishAuto' }
     }
+    if (extra > 0) {
+      return { tone: 'warn', title: `云端有多余 ${extra} 项`, text: '一键上传不会删除云端多余文件；需要的话可在「云端文件」里单独处理。', cta: '', action: '' }
+    }
     return { tone: 'done', title: '云端已是最新', text: '刚刚检查过，没有差异；有改动时这里会提示。', cta: '', action: '' }
   }
   if (lastFailed) {
@@ -493,8 +505,8 @@ function nextStepOf(snap) {
   if (selected.bound && !selected.checked_at) {
     return { tone: 'todo', title: '还没检查过云端', text: '先检查一次，确认云端有没有新版本；只检查，不改文件。', cta: '检查更新', action: 'check' }
   }
-  if (pending > 0) {
-    return { tone: 'todo', title: `有 ${pending} 项可以处理`, text: '点「一键更新」，只下载有变化的枪包；已替换的预设会自动收回再换回去。', cta: '一键更新', action: 'sync' }
+  if (pending + extra > 0) {
+    return { tone: 'todo', title: `有 ${pending + extra} 项可以处理`, text: '点「一键更新」，只下载有变化的枪包；已替换的预设会自动收回再换回去。', cta: '一键更新', action: 'sync' }
   }
   if (!selected.applied) {
     return { tone: 'ready', title: '可以替换到游戏里', text: '点「一键替换」，把这个预设的枪包写进整合包的 tacz；替换前会再确认一次。', cta: '一键替换', action: 'apply' }
@@ -541,7 +553,7 @@ function GunpackLegend({ summary, role, bound }) {
 }
 
 function PresetRow({ item, selected, role, onSelect, onRename, onDelete, onDetails, onUpdate }) {
-  const pending = (item.pending || 0) + (item.extra || 0)
+  const pending = actionCount(item, role)
   const updateWord = role === 'developer' ? '上传' : '更新'
   const accent = presetAccent(item.name)
   const [menuOpen, setMenuOpen] = useState(false)
@@ -821,7 +833,7 @@ function Home({ snap, actions, busy, publishNotes = '' }) {
                     data-testid="one-click-update"
                     onClick={() => actions.syncAuto(selected.name)}>
                     <Icon name="refresh" size={17} />一键更新
-                    {(selected.pending + selected.extra) > 0 && <span className="btn-count">{selected.pending + selected.extra}</span>}
+                    {actionCount(selected, snap.role) > 0 && <span className="btn-count">{actionCount(selected, snap.role)}</span>}
                     <Hint text={snap.settings?.online_sync_clean
                       ? '只下载云端有变化的枪包；本地多出来的会删到回收站（设置里可关）。已替换的预设会先收回、更新完再换回去。'
                       : '只下载云端有变化的枪包；本地多出来的保留不动。已替换的预设会先收回、更新完再换回去。'} />
@@ -844,7 +856,7 @@ function Home({ snap, actions, busy, publishNotes = '' }) {
                       data-testid="one-click-upload"
                       onClick={() => actions.publishAuto(selected.name)}>
                       <Icon name="upload" size={17} />一键上传
-                      {(selected.pending + selected.extra) > 0 && <span className="btn-count">{selected.pending + selected.extra}</span>}
+                      {actionCount(selected, snap.role) > 0 && <span className="btn-count">{actionCount(selected, snap.role)}</span>}
                       <Hint text="只上传有变化的枪包，版本号自动 +1；云端多出来的文件不动。" />
                     </button>
                   )}
@@ -1017,7 +1029,7 @@ function Manage({ snap, actions, busy, tab = 'overview', onTab, publishNotes = '
           {snap.presets.map((p) => {
             const failed = p.last_op && p.last_op.ok === false
             const label = failed ? '上次失败' : !p.bound ? '未绑定'
-              : p.needs_update ? `待处理 ${(p.pending || 0) + (p.extra || 0)}`
+              : p.needs_update ? `待处理 ${actionCount(p, snap.role)}`
               : p.checked_at ? '已同步' : '未检查'
             const tone = failed ? 'danger' : !p.bound ? '' : p.needs_update ? 'warning'
               : p.checked_at ? 'success' : ''
@@ -1179,7 +1191,7 @@ function Manage({ snap, actions, busy, tab = 'overview', onTab, publishNotes = '
               : !p.bound ? '' : p.needs_update ? 'warning' : p.checked_at ? 'success' : ''}`}>
               {p.last_op && p.last_op.ok === false ? '上次失败'
                 : !p.bound ? '未绑定'
-                : p.needs_update ? `待处理 ${(p.pending || 0) + (p.extra || 0)}`
+                : p.needs_update ? `待处理 ${actionCount(p, snap.role)}`
                 : p.checked_at ? '已同步' : '未检查'}</span></span>
             <span className="muted pct-summary">{p.last_op && p.last_op.ok === false
               ? (p.last_op.message || '查看日志') : (p.check_summary || (p.checked_at ? '已检查' : '未检查'))}</span>
