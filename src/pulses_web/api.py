@@ -83,7 +83,17 @@ class Api:
                 p["name"], p["version"]),
             "preset.details": lambda p: self._controller.preset_details(
                 p["name"]),
+            "preset.refresh": lambda p: self._controller.refresh_preset(
+                p["name"]),
             "preset.apply": self._job("preset.apply"),
+            "preset.group.upgrade": lambda p: self._controller.upgrade_group(
+                p["name"]),
+            "preset.group.downgrade": lambda p: self._controller.downgrade_group(
+                p["name"]),
+            "preset.themes.read": lambda p: self._controller.theme_details(
+                p["name"]),
+            "preset.themes.save": lambda p: self._controller.save_themes(
+                p["name"], p.get("themes") or []),
             "preset.import": self._job("preset.import"),
             "preset.detach": lambda p: self._controller.detach_preset(p["name"]),
             "preset.open_import": lambda p: self._controller.open_import_folder(
@@ -368,9 +378,13 @@ class Api:
                                            path, paths, ctx))
             elif method == "preset.apply":
                 name = params.get("name", "")
-                job = self._jobs.submit("应用预设",
-                                       lambda ctx: self._controller.apply_preset(name, ctx),
-                                       cancelable=False)
+                themes = params.get("themes")
+                full = bool(params.get("full"))
+                job = self._jobs.submit(
+                    "应用预设",
+                    lambda ctx: self._controller.apply_preset(
+                        name, ctx, themes=themes, full=full),
+                    cancelable=False)
             elif method == "online.check":
                 name = params.get("name", "")
                 job = self._jobs.submit("检查更新",

@@ -43,6 +43,14 @@ try {
     server.once('exit', code => { clearTimeout(timer); reject(new Error(`Bridge exited ${code}: ${serverErrors}`)) })
   })
   const remote = async () => (await fetch(`${url}/__test/remote`)).json()
+  const seedPreset = async (files) => {
+    const response = await fetch(`${url}/__test/seed-preset`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: '模拟界面预设', files }),
+    })
+    assert.equal(response.status, 200)
+    await page.getByRole('button', { name: '刷新', exact: true }).click()
+  }
   const snapshot = async name => {
     await page.screenshot({ path: path.join(output, `business-flow-${name}-SIMULATED.png`), fullPage: true })
   }
@@ -90,7 +98,7 @@ try {
   await page.locator('.modal-card input').fill('模拟界面预设')
   await page.locator('.modal-card button.primary').click()
   await page.locator('.detail-card h2', { hasText: '模拟界面预设' }).waitFor()
-  await jobClick('preset.import', () => page.getByTestId('import-gunpacks').click())
+  await seedPreset(['alpha.zip'])
   await page.locator('.gunpack-row', { hasText: 'alpha.zip' }).waitFor()
   await page.locator('.next-step').getByRole('button', { name: '上传到云端', exact: true }).click()
   await page.getByRole('dialog').waitFor()
@@ -109,7 +117,7 @@ try {
   assert.ok(Object.values(first.folders).some(f => f.name === 'UI-SIMULATED'))
   report.firstManifest = first.manifests[0]
   await snapshot('03-first-upload-done')
-  await jobClick('preset.import', () => page.getByTestId('import-gunpacks').click())
+  await seedPreset(['beta.zip'])
   await page.locator('.gunpack-row', { hasText: 'beta.zip' }).waitFor()
   const updatesBefore = (await remote()).uploads.length
   await jobClick('online.publish.auto', () => page.getByTestId('one-click-upload').click())
@@ -129,7 +137,7 @@ try {
   report.secondManifest = second.manifests[0]
   report.incrementalUploads = incremental
   await snapshot('04-incremental-update')
-  await jobClick('preset.import', () => page.getByTestId('import-gunpacks').click())
+  await seedPreset(['gamma.zip'])
   const faultResponse = await fetch(`${url}/__test/break-manifest`, { method: 'POST' })
   assert.equal(faultResponse.status, 200)
   assert.equal((await faultResponse.json()).fault, 'manifest HTTP bytes corrupted')

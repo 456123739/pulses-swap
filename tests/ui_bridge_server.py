@@ -7,10 +7,12 @@ point this server at a real Lanzou account. Run via test-business-flow.mjs.
 from __future__ import annotations
 
 import argparse
+from contextlib import nullcontext
 import hashlib
 import http.server
 import json
 from pathlib import Path
+import shutil
 import signal
 import sys
 import tempfile
@@ -51,7 +53,7 @@ pump();
 
 
 class Harness:
-    def __init__(self, base, dist, mock):
+    def __init__(self, base, dist, mock=None):
         self.base, self.dist = base, dist
         self.pack = base / '模拟整合包_非真实账号'
         (self.pack / 'tacz').mkdir(parents=True)
@@ -75,17 +77,62 @@ class Harness:
         with self.event_lock:
             self.events.append(event)
 
+    def cleanup_real_folder(self, path: str) -> dict:
+        """Only delete a folder whose leaf starts with _pulses_ui_test_."""
+        leaf = str(path or "").rstrip("/").split("/")[-1]
+        if not leaf.startswith("_pulses_ui_test_"):
+            return {"ok": False, "error": "refusing to delete non-test folder"}
+        account = self.ctrl.online._require_account()
+        folder = account.find_path(path)
+        if folder is None:
+            return {"ok": True, "deleted": 0, "note": "folder not found"}
+        files = account.list_files(folder)
+        for item in files:
+            account.delete_file(item["id"])
+        account.delete_folder(folder)
+        return {"ok": True, "deleted": len(files), "folder": leaf}
+
     def remote(self):
-        # Read-only observation of the remote HTTP mock storage; no controller mutations.
-        files = self.mock.state.files
+        # Read-only observation; real-account mode never exposes remote storage.
+        files = self.mock.state.files if self.mock is not None else {}
         manifests = [json.loads(f['data']) for f in files.values()
                      if f['name'] == MANIFEST_NAME]
         cache = cloud_manifest_path(self.ctrl.db_path, self.ctrl.selected or '')
         cached = json.loads(cache.read_text()) if cache.is_file() else None
-        return {'synthetic': True, 'manifests': manifests,
-                'cachedManifestVersion': (cached or {}).get('version'),
-                'fixtures': {Path(p).name: hashlib.sha256(Path(p).read_bytes()).hexdigest()
-                             for p in self.zips},
+        tacz = []
+        if self.ctrl.tacz_path and Path(self.ctrl.tacz_path).is_dir():
+            tacz = sorted(p.name for p in Path(self.ctrl.tacz_path).iterdir()
+                          if p.name not in ('.pulses_write_probe',))
+        theme_index = None
+        preset_index = None
+        if self.ctrl.selected:
+            preset_dir = Path(self.ctrl.db_path) / self.ctrl.selected
+            theme_path = preset_dir / '_pulses_themes.json'
+            if theme_path.is_file():
+                theme_index = json.loads(theme_path.read_text(encoding='utf-8'))
+            index_path = preset_dir / 'index.json'
+            if index_path.is_file():
+                preset_index = json.loads(index_path.read_text(encoding='utf-8'))
+        binding = {}
+        try:
+            binding = ((self.ctrl.state().get('online') or {}).get('binding') or {})
+        except Exception:
+            binding = {}
+        result = {'synthetic': self.mock is not None,
+                  'manifests': manifests,
+                  'presetIndex': preset_index, 'binding': binding,
+                  'cachedManifestVersion': (cached or {}).get('version'),
+                  'tacz': tacz, 'themeIndex': theme_index,
+                  'logs': list(self.ctrl.logs),
+                  'calls': list(self.calls),
+                  'events': [{key: e[key] for key in ('v', 'seq', 'type', 'jobId')}
+                             | {'data': {'message': (e.get('data') or {}).get('message', '')}}
+                             for e in self.events if e['type'] in
+                             ('job.done', 'job.error', 'job.cancelled')]}
+        if self.mock is not None:
+            result.update({
+                'fixtures': {Path(p).name: hashlib.sha256(
+                    Path(p).read_bytes()).hexdigest() for p in self.zips},
                 'shareRequests': [request for share in self.mock._shares.values()
                                   for request in share.state.requests],
                 'folders': self.mock.state.folders,
@@ -94,12 +141,8 @@ class Harness:
                           for f in files.values()],
                 'uploads': list(self.mock.state.uploads),
                 'deleted': list(self.mock.state.deleted),
-                'logs': list(self.ctrl.logs),
-                'calls': list(self.calls),
-                'events': [{key: e[key] for key in ('v', 'seq', 'type', 'jobId')}
-                           | {'data': {'message': (e.get('data') or {}).get('message', '')}}
-                           for e in self.events if e['type'] in
-                           ('job.done', 'job.error', 'job.cancelled')]}
+            })
+        return result
 
 
 class Handler(http.server.SimpleHTTPRequestHandler):
@@ -154,6 +197,30 @@ class Handler(http.server.SimpleHTTPRequestHandler):
             selected = h.zips[h.file_index]
             h.file_index += 1
             return self.reply({'ok': True, 'data': {'paths': [selected]}})
+        if self.path == '/__test/real-cleanup':
+            payload = args[0] if isinstance(args, list) and args else args
+            path = str((payload or {}).get('path') or '') if isinstance(payload, dict) else ''
+            return self.reply(h.cleanup_real_folder(path))
+        if self.path == '/__test/seed-preset':
+            # 测试夹具：把合成 zip 放进预设目录，之后必须通过界面「刷新」按钮
+            # 触发真实的 preset.refresh，不直接改 Controller 状态。
+            payload = args[0] if isinstance(args, list) and args else args
+            if isinstance(payload, str):
+                payload = {'name': payload}
+            if not isinstance(payload, dict):
+                return self.reply({'error': 'bad payload'}, 400)
+            name = str(payload.get('name') or '')
+            wanted = set(payload.get('files') or [])
+            target = Path(h.ctrl.db_path) / name
+            if not target.is_dir():
+                return self.reply({'error': 'preset not found'}, 404)
+            copied = []
+            for source in h.zips:
+                if wanted and Path(source).name not in wanted:
+                    continue
+                shutil.copy2(source, target / Path(source).name)
+                copied.append(Path(source).name)
+            return self.reply({'ok': True, 'count': len(copied), 'files': copied})
         if self.path == '/__test/break-manifest':
             # Fault is solely in the HTTP mock: account share refresh also retains corruption.
             shares = list(h.mock._shares.values())
@@ -168,17 +235,22 @@ class Handler(http.server.SimpleHTTPRequestHandler):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--dist', type=Path, required=True)
+    parser.add_argument('--real-account', action='store_true')
     options = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix='pulses-ui-synthetic-') as tmp:
         base = Path(tmp)
         # Isolate application data and account store from developer/user directories.
-        mock = MockLanzouAccount('123456', 'synthetic-ui-password')
-        mock.start()
+        mock = None
+        if not options.real_account:
+            mock = MockLanzouAccount('123456', 'synthetic-ui-password')
+            mock.start()
         with patch.multiple(paths, DEFAULT_DB_DIR=base / 'default-db',
                             BOOTSTRAP_FILE=base / 'bootstrap.json',
                             LEGACY_BOOTSTRAP_FILE=base / 'legacy.json'), \
-             patch('pulses_web.controller.OnlineService',
-                   side_effect=lambda *a, **kw: OnlineService(*a, account_base=mock.base, **kw)):
+             (patch('pulses_web.controller.OnlineService',
+                    side_effect=lambda *a, **kw: OnlineService(
+                        *a, account_base=mock.base, **kw))
+              if mock is not None else nullcontext()):
             harness = Harness(base, options.dist.resolve(), mock)
             server = http.server.ThreadingHTTPServer(('127.0.0.1', 0), Handler)
             server.daemon_threads = True

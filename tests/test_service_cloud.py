@@ -20,13 +20,13 @@ class CloudManagerTest(unittest.TestCase):
         base = Path(self.temp.name)
         self.db = base / "db"
         self.account_db = base / "account"
-        self.server = MockLanzouAccount("18651999816", "secret")
+        self.server = MockLanzouAccount("13800138000", "secret")
         self.server.start()
         self.svc = OnlineService(
             self.db, app_version="2.6.0",
             account_base=self.server.base,
             account_db=str(self.account_db))
-        self.svc.login("18651999816", "secret")
+        self.svc.login("13800138000", "secret")
 
     def tearDown(self):
         self.server.stop()

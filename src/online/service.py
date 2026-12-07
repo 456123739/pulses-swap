@@ -11,6 +11,7 @@
 from __future__ import annotations
 
 import base64
+import hashlib
 import json
 import os
 import shutil
@@ -18,7 +19,9 @@ import threading
 import time
 from dataclasses import dataclass, field
 
-from . import diff, hashing, manifest as manifest_mod, paths, repair as repair_mod, trash, updater
+from . import (diff, hashing, manifest as manifest_mod, paths,
+               repair as repair_mod, trash, updater)
+from pulses import themes as themes_mod
 from .downloader import Downloader
 from .errors import (AuthError, CancelledError, ManifestError, NetworkError,
                      OnlineError, SourceError)
@@ -47,6 +50,18 @@ class PresetRef:
     path: str
     root: str
     applied: bool = False
+    # 预设组部分加载时，枪包分散在 tacz 与父预设目录；检查/索引必须合并
+    # 两个根目录，否则会把未选中的枪包误报成云端缺失。
+    roots: tuple[str, ...] = ()
+
+    @property
+    def scan_roots(self) -> tuple[str, ...]:
+        out: list[str] = []
+        for item in (self.root, *self.roots):
+            text = str(item or "")
+            if text and text not in out:
+                out.append(text)
+        return tuple(out)
 
 
 @dataclass
@@ -59,10 +74,13 @@ class SyncResult:
     version: str = ""
     generation: int = 0
     cancelled: bool = False
+    theme_installed: bool = False
+    theme_removed: bool = False
+    theme_error: str = ""
 
     @property
     def ok(self) -> bool:
-        return not self.failed and not self.cancelled
+        return not self.failed and not self.cancelled and not self.theme_error
 
     def summary(self) -> str:
         bits = []
@@ -618,6 +636,65 @@ class OnlineService:
         return cloud
 
     # ------------------------------------------------------------------
+    # 主题包索引
+    # ------------------------------------------------------------------
+    def _local_theme(self, ref: PresetRef, local_entries: list[dict] | None = None):
+        file_path = os.path.join(ref.path, themes_mod.FILENAME)
+        if not os.path.isfile(file_path):
+            return None
+        entries = local_entries
+        if entries is None:
+            entries = self.scan(ref)
+        return themes_mod.load(file_path, preset=ref.name,
+                               gunpacks={str(e.get("path") or ""): e
+                                         for e in entries})
+
+    def _fetch_theme_index(self, share: LanzouShare,
+                           manifest: dict) -> dict | None:
+        ref = manifest.get("theme_index")
+        if not ref:
+            return None
+        target = str(ref.get("path") or "")
+        files = share.list_files()
+        match = next((item for item in files
+                      if str(item.get("name") or "").lower() == target.lower()),
+                     None)
+        if match is None:
+            raise SourceError(
+                f"云端缺少主题包索引：{target}",
+                hint="请发布者重新上传；旧版本枪包仍可正常使用。")
+        raw = share.fetch_bytes(match["file_id"],
+                                raw_id=match.get("raw_id"),
+                                limit=8 * 1024 * 1024)
+        digest = hashlib.sha256(raw).hexdigest()
+        expected = str(ref.get("sha256") or "").lower()
+        if expected and digest != expected:
+            raise SourceError("主题包索引校验失败，内容可能被改动过",
+                              hint="已停止安装主题包；请联系发布者。")
+        if ref.get("size") and len(raw) != int(ref["size"]):
+            raise SourceError("主题包索引大小与云端清单不一致")
+        gunpacks = {str(entry.get("path") or ""): entry
+                    for entry in manifest.get("files") or []}
+        return themes_mod.load_bytes(raw, preset=str(manifest.get("name") or ""),
+                                     gunpacks=gunpacks)
+
+    def _set_plan_theme(self, plan: diff.Plan, cloud: dict,
+                        local_theme: dict | None, cloud_theme: dict | None,
+                        error: str = "") -> None:
+        cloud_ref = cloud.get("theme_index") or {}
+        local_sha = str((local_theme or {}).get("index_sha256") or "")
+        cloud_sha = str(cloud_ref.get("sha256") or "")
+        plan.theme_local_sha = local_sha
+        plan.theme_cloud_sha = cloud_sha
+        plan.theme_cloud = cloud_theme
+        plan.theme_revision = int((cloud_theme or cloud_ref).get("revision") or 0)
+        plan.theme_names = [str(item.get("name") or "")
+                            for item in (cloud_theme or {}).get("themes") or []]
+        plan.theme_changed = bool(cloud_theme) and local_sha != cloud_sha
+        plan.theme_removed = bool(local_theme) and not bool(cloud_ref)
+        plan.theme_error = str(error or "")
+
+    # ------------------------------------------------------------------
     # 扫描
     # ------------------------------------------------------------------
     def scan(self, ref: PresetRef, *, should_stop=None) -> list[dict]:
@@ -625,14 +702,29 @@ class OnlineService:
 
         旧版预设可能只有枪包、没有 ``.online/local/<preset>.json``；
         这里现场算一遍并保存，后续启动/离线展示可以直接读缓存。
+
+        预设组部分加载时 ``ref.scan_roots`` 同时包含 tacz 与父预设目录，
+        合并后才是完整父预设。
         """
         manifest_path = paths.local_manifest_path(self.db_path, ref.name)
         existed = os.path.isfile(manifest_path)
         self._log_fields("local.manifest.check", path=manifest_path,
                          exists=existed)
-        cache = hashing.HashCache(paths.cache_path(self.db_path, ref.root),
-                                  root=ref.root)
-        entries = hashing.scan_local(ref.root, cache, should_stop=should_stop)
+        entries: list[dict] = []
+        seen: dict[str, int] = {}
+        for root in ref.scan_roots:
+            cache = hashing.HashCache(paths.cache_path(self.db_path, root),
+                                      root=root)
+            part = hashing.scan_local(root, cache, should_stop=should_stop)
+            for entry in part:
+                key = str(entry.get("path") or "").lower()
+                if key in seen:
+                    self._log(
+                        f"扫描根目录重叠：{key} 同时出现在 {root}，已保留先扫描项",
+                        "WARNING")
+                    continue
+                seen[key] = len(entries)
+                entries.append(entry)
         saved = self.save_local_manifest(ref.name, entries)
         self._log_fields("local.manifest.write",
                          "INFO" if saved else "ERROR",
@@ -743,6 +835,27 @@ class OnlineService:
         plan = diff.compare(local, cloud, role=role,
                             app_version=self.app_version,
                             max_file_size=max_file_size)
+        cloud_theme = None
+        theme_error = ""
+        try:
+            cloud_theme = self._fetch_theme_index(share, cloud)
+        except Exception as exc:                    # noqa: BLE001
+            theme_error = str(exc)
+            self._log(f"主题包索引读取失败：{exc}", "ERROR")
+        local_theme = None
+        try:
+            local_theme = self._local_theme(ref, local)
+        except Exception as exc:                    # noqa: BLE001
+            theme_error = theme_error or str(exc)
+            self._log(f"本地主题包索引不可用：{exc}", "WARNING")
+        self._set_plan_theme(plan, cloud, local_theme, cloud_theme, theme_error)
+        self._log_fields("theme.compare", preset=ref.name,
+                         local=bool(local_theme), cloud=bool(cloud_theme),
+                         changed=plan.theme_changed, removed=plan.theme_removed,
+                         error=theme_error[:120] if theme_error else "-",
+                         themes=len(plan.theme_names))
+        if theme_error and role == "player":
+            plan.blocked.append(f"主题包索引不可用：{theme_error}")
         counts = plan.counts()
         if not local:
             self._log(f"本地扫描到 0 项：{ref.root}（检查预设是否已应用，文件可能还在 tacz）",
@@ -852,6 +965,8 @@ class OnlineService:
 
             if cancel is not None and cancel():
                 raise CancelledError("同步已取消")
+            if not result.failed and not result.cancelled:
+                self._install_theme(ref, plan, result)
             # 取消时只装好了一部分：不能把版本/manifest 推进到云端。
             self._finish(ref, plan, result,
                          all_ok=not result.failed and not result.cancelled)
@@ -871,6 +986,54 @@ class OnlineService:
         finally:
             shutil.rmtree(staging, ignore_errors=True)
 
+    def _install_theme(self, ref: PresetRef, plan: diff.Plan,
+                       result: SyncResult) -> None:
+        """枪包全部装好后再落主题索引；任一主题引用缺失就拒绝安装。"""
+        if plan.theme_error:
+            result.theme_error = plan.theme_error
+            self._log(f"主题包索引未安装：{plan.theme_error}", "WARNING")
+            return
+        if plan.theme_removed:
+            target = os.path.join(ref.path, themes_mod.FILENAME)
+            if os.path.isfile(target):
+                try:
+                    themes_mod.backup(target)
+                    os.unlink(target)
+                    result.theme_removed = True
+                    self._log("云端已改回普通预设，本地主题索引已移除（保留备份）",
+                              "INFO")
+                except OSError as exc:
+                    result.theme_error = str(exc)
+                    self._log(f"移除本地主题索引失败：{exc}", "WARNING")
+            return
+        if not plan.theme_changed or not plan.theme_cloud:
+            return
+        refs = themes_mod.union_gunpacks(plan.theme_cloud, None)
+        actual = {str(name).lower()
+                  for name in self.fingerprints_of_roots(ref).keys()}
+        missing = [name for name in refs if str(name).lower() not in actual]
+        if missing:
+            result.theme_error = (
+                f"主题包引用了 {len(missing)} 个未安装的枪包：{missing[:3]}")
+            self._log(result.theme_error, "ERROR")
+            return
+        target = os.path.join(ref.path, themes_mod.FILENAME)
+        try:
+            os.makedirs(ref.path, exist_ok=True)
+            temp = target + ".tmp"
+            with open(temp, "wb") as handle:
+                handle.write(themes_mod.dump_bytes(plan.theme_cloud))
+                handle.flush()
+                os.fsync(handle.fileno())
+            os.replace(temp, target)
+            result.theme_installed = True
+            self._log(
+                f"主题包索引已更新：{len(plan.theme_cloud.get('themes') or [])} 个主题",
+                "SUCCESS")
+        except OSError as exc:
+            result.theme_error = str(exc)
+            self._log(f"安装主题包索引失败：{exc}", "ERROR")
+
     def _finish(self, ref: PresetRef, plan: diff.Plan,
                 result: SyncResult, *, all_ok: bool) -> None:
         """同步成功后更新 index.json / version.txt / 本地 manifest。"""
@@ -881,7 +1044,7 @@ class OnlineService:
                                  app_version=self.app_version)
         incomplete = any(i.action in (diff.DOWNLOAD, diff.REPAIR, diff.BLOCKED)
                          for i in remaining.items)
-        all_ok = all_ok and not incomplete
+        all_ok = all_ok and not incomplete and not result.theme_error
 
         try:
             # 有文件失败时不能把版本推进到云端新版本：本地并不完整
@@ -900,6 +1063,12 @@ class OnlineService:
     # ------------------------------------------------------------------
     # index.json / version.txt
     # ------------------------------------------------------------------
+    def fingerprints_of_roots(self, ref: PresetRef) -> dict:
+        merged: dict[str, dict] = {}
+        for root in ref.scan_roots:
+            merged.update(self.fingerprints_of(root))
+        return merged
+
     def fingerprints_of(self, root: str) -> dict:
         """按主程序的口径，列出 root 下的枪包指纹。"""
         out: dict[str, dict] = {}
@@ -933,7 +1102,7 @@ class OnlineService:
         if version:
             data["version"] = version
         data.setdefault("version", "v1.0.0")
-        data["gunpacks"] = self.fingerprints_of(ref.root)
+        data["gunpacks"] = self.fingerprints_of_roots(ref)
         data["applied"] = bool(data.get("applied", ref.applied))
         data.setdefault("incremental_count", 0)
         os.makedirs(ref.path, exist_ok=True)
@@ -1666,6 +1835,23 @@ class OnlineService:
         local = self.scan(ref)
         plan = diff.compare(local, cloud, role="developer",
                             app_version=self.app_version)
+        local_theme = None
+        theme_error = ""
+        try:
+            local_theme = self._local_theme(ref, local)
+        except Exception as exc:                    # noqa: BLE001
+            theme_error = str(exc)
+        self._set_plan_theme(plan, cloud, local_theme, None, theme_error)
+        # 开发者发布时，云端索引内容不必先下载；只按 manifest 引用比较 sha。
+        cloud_ref = cloud.get("theme_index") or {}
+        plan.theme_changed = bool(local_theme) and (
+            str((local_theme or {}).get("index_sha256") or "")
+            != str(cloud_ref.get("sha256") or ""))
+        plan.theme_removed = bool((not local_theme) and cloud_ref)
+        plan.theme_names = [str(item.get("name") or "")
+                            for item in (local_theme or {}).get("themes") or []]
+        if theme_error:
+            plan.blocked.append(f"主题包索引不可用：{theme_error}")
         plan.cloud_name = plan.cloud_name or ref.name
         plan.offline = False
         plan._cloud_snapshot = json.dumps(cloud, sort_keys=True, ensure_ascii=False)
@@ -1690,6 +1876,25 @@ class OnlineService:
         if getattr(plan, "_local_snapshot", None) is not None and (
                 plan._local_snapshot != json.dumps(entries, sort_keys=True, ensure_ascii=False)):
             raise SourceError("本地文件在检查后发生变化，请重新生成发布计划")
+        if plan.theme_error:
+            raise SourceError(f"主题包索引不可用，已停止发布：{plan.theme_error}")
+        local_theme = self._local_theme(ref, entries)
+        if local_theme is not None and plan.theme_local_sha and (
+                str(local_theme.get("index_sha256") or "") != plan.theme_local_sha):
+            raise SourceError("主题包索引在检查后发生变化，请重新生成发布计划")
+        theme_payload = None
+        preserve_theme = False
+        cloud_theme_ref = cloud.get("theme_index") or {}
+        if (local_theme is not None and (
+                plan.theme_changed or not cloud_theme_ref)):
+            cloud_name = themes_mod.cloud_name(local_theme)
+            theme_payload = {
+                "path": cloud_name,
+                "data": themes_mod.dump_bytes(local_theme),
+                "ref": themes_mod.manifest_ref(local_theme, cloud_name),
+            }
+        elif local_theme is not None and cloud_theme_ref:
+            preserve_theme = True
         staging = paths.staging_dir(self.db_path, ref.name)
         shutil.rmtree(staging, ignore_errors=True)
         os.makedirs(staging, exist_ok=True)
@@ -1702,6 +1907,7 @@ class OnlineService:
                 min_app=min_app, name=ref.name,
                 previous_generation=plan.cloud_generation,
                 previous_manifest=cloud if cloud.get("files") else None,
+                theme_index=theme_payload, preserve_theme=preserve_theme,
                 on_item=on_item, on_progress=on_progress)
         finally:
             shutil.rmtree(staging, ignore_errors=True)
@@ -1741,6 +1947,7 @@ class OnlineService:
                            "at": int(time.time()),
                            "uploaded": len(result.uploaded),
                            "bytes": result.bytes_uploaded,
+                           "theme": bool(manifest.get("theme_index")),
                            "notes": str(manifest.get("notes") or "")})
         record["last_notes"] = str(manifest.get("notes") or "")
         record["last_min_app"] = str(manifest.get("min_app") or "")

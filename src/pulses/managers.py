@@ -47,6 +47,7 @@ except ImportError:
     FileSystemEventHandler = object
 
 from . import config
+from . import themes as themes_mod
 from .config import *
 from .utils import *
 from .animation import apply_animations_setting
@@ -602,6 +603,8 @@ class PresetManager:
         self.current_preset: str | None = None
         self.presets: dict[str, dict] = {}
         self.cache_path = db_path / self.CACHE_FILE if db_path else None
+        self.theme_state_path = db_path / ".theme_state.json" if db_path else None
+        self.theme_state: dict = self._read_theme_state()
 
     def load_from_cache(self) -> bool:
         if not self.cache_path or not self.cache_path.exists():
@@ -704,7 +707,8 @@ class PresetManager:
                 self.presets[preset_path.name] = {
                     'path': str(preset_path), 'name': preset_path.name,
                     'version': 'v1.0.0', 'gunpacks': {}, 'applied': False,
-                    'incremental_count': 0}
+                    'incremental_count': 0,
+                    'group': False, 'theme_count': 0, 'theme_error': ''}
                 return
             with open(index_file, 'r', encoding='utf-8') as f:
                 data = json.load(f)
@@ -730,17 +734,288 @@ class PresetManager:
             version = (data.get('version')
                        or data.get('description')
                        or 'v1.0.0')
+            group_info = self._read_theme_summary(preset_path, standard)
             self.presets[preset_path.name] = {
                 'path': str(preset_path),
                 'name': data.get('name', preset_path.name),
                 'version': version,
                 'gunpacks': standard,
                 'applied': data.get('applied', False),
-                'incremental_count': data.get('incremental_count', 0)}
+                'incremental_count': data.get('incremental_count', 0),
+                **group_info}
             if self.presets[preset_path.name]['applied']:
                 self.current_preset = preset_path.name
         except Exception as e:
             self.log.log(f"加载预设 {preset_path.name} 失败: {e}", 'ERROR')
+
+    # ------------------------------------------------------------------
+    # 预设组 / 主题包
+    # ------------------------------------------------------------------
+    def _read_theme_summary(self, preset_path: Path, gunpacks: dict) -> dict:
+        file_path = preset_path / themes_mod.FILENAME
+        if not file_path.exists():
+            return {'group': False, 'theme_count': 0,
+                    'theme_revision': 0, 'theme_error': ''}
+        try:
+            data = themes_mod.load(file_path, preset=preset_path.name,
+                                   gunpacks=gunpacks)
+            return {'group': True,
+                    'theme_count': len(data.get('themes') or []),
+                    'theme_revision': int(data.get('revision') or 0),
+                    'theme_error': ''}
+        except Exception as exc:                    # noqa: BLE001
+            self.log.log(f"主题包索引不可用「{preset_path.name}」：{exc}",
+                         'WARNING')
+            return {'group': True, 'theme_count': 0,
+                    'theme_revision': 0, 'theme_error': str(exc)}
+
+    def _read_theme_state(self) -> dict:
+        path = self.theme_state_path
+        if path is None or not path.is_file():
+            return {'schema': 1, 'presets': {}}
+        try:
+            data = json.loads(path.read_text(encoding='utf-8'))
+            if not isinstance(data, dict) or not isinstance(
+                    data.get('presets'), dict):
+                raise ValueError("格式不对")
+            return {'schema': 1, 'presets': data.get('presets') or {}}
+        except Exception as exc:                    # noqa: BLE001
+            self.log.log(f"读取主题选择状态失败：{exc}", 'WARNING')
+            return {'schema': 1, 'presets': {}}
+
+    def _write_theme_state(self) -> None:
+        path = self.theme_state_path
+        if path is None:
+            return
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            temp = path.with_name(path.name + ".tmp")
+            with open(temp, 'w', encoding='utf-8') as handle:
+                json.dump(self.theme_state, handle, ensure_ascii=False, indent=2)
+                handle.flush()
+                os.fsync(handle.fileno())
+            os.replace(temp, path)
+        except Exception as exc:                    # noqa: BLE001
+            self.log.log(f"保存主题选择状态失败：{exc}", 'WARNING')
+
+    def is_group(self, name: str) -> bool:
+        info = self.presets.get(name) or {}
+        return bool(info.get('group')) and bool(
+            (Path(info.get('path', '')) / themes_mod.FILENAME).is_file())
+
+    def theme_index(self, name: str) -> dict | None:
+        info = self.presets.get(name)
+        if not info:
+            return None
+        file_path = Path(info['path']) / themes_mod.FILENAME
+        if not file_path.is_file():
+            return None
+        return themes_mod.load(file_path, preset=name,
+                               gunpacks=info.get('gunpacks') or {})
+
+    def theme_state_of(self, name: str) -> dict:
+        info = self.presets.get(name) or {}
+        state = (self.theme_state.get('presets') or {}).get(name)
+        if not isinstance(state, dict):
+            state = {}
+        if not state and info.get('applied'):
+            state = self._infer_theme_state(name)
+            if state:
+                self._set_theme_state(name, state.get('themes') or [],
+                                      full=state.get('mode') == 'full')
+        return dict(state)
+
+    def _infer_theme_state(self, name: str) -> dict:
+        info = self.presets.get(name) or {}
+        if not info.get('applied') or not self.tacz_path:
+            return {}
+        actual = set(self._get_gunpacks_from_folder(Path(self.tacz_path)))
+        if not self.is_group(name):
+            return {'mode': 'full', 'themes': [], 'inferred': True}
+        try:
+            data = self.theme_index(name)
+        except Exception:
+            data = None
+        if data:
+            all_names = set((info.get('gunpacks') or {}).keys())
+            if actual == all_names:
+                return {'mode': 'full', 'themes': [], 'inferred': True}
+            for theme in data.get('themes') or []:
+                if set(theme.get('gunpacks') or []) == actual:
+                    return {'mode': 'themes', 'themes': [theme['id']],
+                            'inferred': True}
+            every = set(themes_mod.union_gunpacks(data, None))
+            if actual == every:
+                return {'mode': 'themes',
+                        'themes': [item['id'] for item in data.get('themes') or []],
+                        'inferred': True}
+        return {'mode': 'custom', 'themes': [], 'inferred': True}
+
+    def _set_theme_state(self, name: str, theme_ids: list[str],
+                         full: bool = False) -> None:
+        presets = self.theme_state.setdefault('presets', {})
+        if not self.is_group(name):
+            presets.pop(name, None)
+        elif full:
+            presets[name] = {'mode': 'full', 'themes': [],
+                             'updated_at': int(time.time())}
+        else:
+            presets[name] = {'mode': 'themes',
+                             'themes': [str(item) for item in theme_ids],
+                             'updated_at': int(time.time())}
+        self._write_theme_state()
+
+    def theme_details(self, name: str) -> dict:
+        info = self.presets.get(name)
+        if not info:
+            raise ValueError("预设不存在")
+        if not self.is_group(name):
+            return {'group': False, 'themes': [], 'stats': {},
+                    'state': {}, 'outdated': False, 'gunpacks': []}
+        data = self.theme_index(name)
+        stats = themes_mod.stats(data, info.get('gunpacks') or {})
+        state = self.theme_state_of(name)
+        memberships: dict[str, list[str]] = {}
+        for theme in data.get('themes') or []:
+            for pack in theme.get('gunpacks') or []:
+                memberships.setdefault(pack, []).append(theme.get('name') or '')
+        gunpacks = []
+        for pack in (info.get('gunpacks') or {}):
+            owners = memberships.get(pack, [])
+            fingerprint = (info.get('gunpacks') or {}).get(pack) or {}
+            gunpacks.append({'name': pack, 'themes': owners,
+                             'assigned': bool(owners),
+                             'shared': len(owners) > 1,
+                             'size': int(fingerprint.get('size') or 0)})
+        outdated = False
+        if info.get('applied') and self.tacz_path:
+            actual = set(self._get_gunpacks_from_folder(Path(self.tacz_path)))
+            if state.get('mode') == 'full':
+                expected = set((info.get('gunpacks') or {}).keys())
+            elif state.get('mode') == 'themes':
+                try:
+                    expected = set(themes_mod.union_gunpacks(
+                        data, state.get('themes') or []))
+                except themes_mod.ThemeError:
+                    expected = set()
+            else:
+                expected = actual
+            outdated = bool(expected) and actual != expected
+        return {
+            'group': True,
+            'themes': data.get('themes') or [],
+            'stats': stats,
+            'state': state,
+            'outdated': outdated,
+            'gunpacks': gunpacks,
+            'revision': int(data.get('revision') or 0),
+        }
+
+    def upgrade_group(self, name: str) -> dict:
+        info = self.presets.get(name)
+        if not info:
+            raise ValueError("预设不存在")
+        if self.is_group(name):
+            raise ValueError("这个预设已经是预设组")
+        if not info.get('gunpacks'):
+            self.update_preset_index(name)
+            info = self.presets.get(name) or {}
+        gunpacks = list((info.get('gunpacks') or {}).keys())
+        if not gunpacks:
+            raise ValueError("这个预设还没有枪包，不能拆分主题包")
+        data = themes_mod.empty(name)
+        data['themes'] = [themes_mod.create_theme("全部枪包", gunpacks,
+                                                  "升级时自动创建，可直接完整加载")]
+        saved = themes_mod.save(Path(info['path']) / themes_mod.FILENAME,
+                                data, preset=name, gunpacks=info['gunpacks'])
+        info.update({'group': True, 'theme_count': len(saved['themes']),
+                     'theme_revision': saved['revision'], 'theme_error': ''})
+        self.save_cache()
+        self.log.log(f"预设「{name}」已升级为预设组，默认主题「全部枪包」",
+                     'SUCCESS')
+        return self.theme_details(name)
+
+    def downgrade_group(self, name: str) -> dict:
+        info = self.presets.get(name)
+        if not info:
+            raise ValueError("预设不存在")
+        if not self.is_group(name):
+            raise ValueError("这个预设不是预设组")
+        file_path = Path(info['path']) / themes_mod.FILENAME
+        themes_mod.backup(file_path)
+        try:
+            file_path.unlink()
+        except OSError as exc:
+            raise RuntimeError(f"删除主题包索引失败：{exc}")
+        self.theme_state.setdefault('presets', {}).pop(name, None)
+        self._write_theme_state()
+        info.update({'group': False, 'theme_count': 0,
+                     'theme_revision': 0, 'theme_error': ''})
+        self.save_cache()
+        self.log.log(
+            f"预设「{name}」已改回普通预设；tacz 里的枪包保持原样", 'SUCCESS')
+        return self.theme_details(name)
+
+    def save_themes(self, name: str, items: list[dict]) -> dict:
+        info = self.presets.get(name)
+        if not info:
+            raise ValueError("预设不存在")
+        if not self.is_group(name):
+            raise ValueError("这个预设不是预设组")
+        if not isinstance(items, list):
+            raise themes_mod.ThemeError("主题包列表格式不对")
+        if not items:
+            raise themes_mod.ThemeError(
+                "至少保留一个主题包；不想用主题包请点「改回普通预设」")
+        current = themes_mod.by_id(self.theme_index(name))
+        prepared: list[dict] = []
+        for index, raw in enumerate(items):
+            if not isinstance(raw, dict):
+                raise themes_mod.ThemeError("主题包条目格式不对")
+            raw_id = str(raw.get('id') or '').strip().lower()
+            if raw_id:
+                if raw_id not in current:
+                    raise themes_mod.ThemeError(
+                        "主题包列表已经变化，请关闭后重新打开管理器")
+                created_at = current[raw_id].get('created_at') or themes_mod.now_iso()
+            else:
+                raw_id = themes_mod._new_id(
+                    [item.get('id') for item in prepared])
+                created_at = themes_mod.now_iso()
+            old = current.get(raw_id) or {}
+            packs = raw.get('gunpacks')
+            if not isinstance(packs, (list, tuple)):
+                raise themes_mod.ThemeError(
+                    f"主题包「{raw.get('name') or index + 1}」的枪包列表格式不对")
+            same = (old.get('name') == str(raw.get('name') or '').strip()
+                    and old.get('description') == str(raw.get('description') or '').strip()
+                    and list(old.get('gunpacks') or []) == [str(p).strip() for p in packs])
+            prepared.append({
+                'id': raw_id,
+                'name': str(raw.get('name') or '').strip(),
+                'description': str(raw.get('description') or '').strip(),
+                'gunpacks': [str(p).strip() for p in packs if str(p).strip()],
+                'created_at': created_at,
+                'updated_at': (old.get('updated_at') if same and old
+                               else themes_mod.now_iso()),
+            })
+        new_ids = {item['id'] for item in prepared}
+        state = self.theme_state_of(name)
+        if (info.get('applied') and state.get('mode') == 'themes'
+                and set(state.get('themes') or []) - new_ids):
+            raise themes_mod.ThemeError(
+                "正在使用的主题包不能删除；请先应用其他主题包，或把预设收回")
+        data = dict(self.theme_index(name))
+        data['themes'] = prepared
+        data['preset'] = name
+        saved = themes_mod.save(Path(info['path']) / themes_mod.FILENAME,
+                                data, preset=name, gunpacks=info['gunpacks'])
+        info.update({'group': True, 'theme_count': len(saved['themes']),
+                     'theme_revision': saved['revision'], 'theme_error': ''})
+        self.save_cache()
+        self.log.log(f"预设「{name}」主题包已保存：{len(saved['themes'])} 个",
+                     'SUCCESS')
+        return self.theme_details(name)
 
     def reload_preset(self, name: str) -> bool:
         """在线同步改了磁盘内容后，把单个预设从 index.json 重新读一遍。"""
@@ -773,7 +1048,8 @@ class PresetManager:
                 f.write(version)
             self.presets[name] = {
                 'path': str(preset_path), 'name': name, 'version': version,
-                'gunpacks': {}, 'applied': False, 'incremental_count': 0}
+                'gunpacks': {}, 'applied': False, 'incremental_count': 0,
+                'group': False, 'theme_count': 0, 'theme_error': ''}
             self.save_cache()
             self.log.log(f"预设 '{name}' 创建成功", 'SUCCESS')
             return True
@@ -832,6 +1108,18 @@ class PresetManager:
                 data['name'] = new_name
                 with open(index_file, 'w', encoding='utf-8') as f:
                     json.dump(data, f, indent=2, ensure_ascii=False)
+            theme_file = new_path / themes_mod.FILENAME
+            if theme_file.is_file():
+                try:
+                    theme_data = themes_mod.load(
+                        theme_file, gunpacks=preset_info.get('gunpacks') or {})
+                    themes_mod.save(
+                        theme_file, theme_data, preset=new_name,
+                        gunpacks=preset_info.get('gunpacks') or {},
+                        bump_revision=False)
+                except Exception as exc:            # noqa: BLE001
+                    self.log.log(
+                        f"重命名后更新主题索引失败：{exc}", 'WARNING')
             preset_info['path'] = str(new_path)
             preset_info['name'] = new_name
             self.presets[new_name] = preset_info
@@ -876,7 +1164,8 @@ class PresetManager:
             return result
         protected_all = self.PROTECTED_FILES + self.PROTECTED_DIRS
         for item in folder_path.iterdir():
-            if item.name in ['description.txt', 'index.json', 'version.txt']:
+            if (item.name in ['description.txt', 'index.json', 'version.txt']
+                    or themes_mod.is_metadata_name(item.name)):
                 continue
             if item.name in protected_all:
                 continue
@@ -890,6 +1179,10 @@ class PresetManager:
         if not preset_info or not self.tacz_path:
             return {'added': [], 'removed': [], 'modified': []}
         current = self._get_gunpacks_from_folder(self.tacz_path)
+        if self.is_group(preset_name):
+            merged = self._get_gunpacks_from_folder(Path(preset_info['path']))
+            merged.update(current)
+            current = merged
         indexed = preset_info.get('gunpacks', {})
         added, removed, modified = [], [], []
         for name, curr_fp in current.items():
@@ -907,16 +1200,19 @@ class PresetManager:
         return bool(c['added'] or c['removed'] or c['modified'])
 
     def _move_items(self, src_dir: Path, dst_dir: Path, exclude=None,
-                    progress_callback=None) -> list[str]:
+                    progress_callback=None, only: set[str] | None = None) -> list[str]:
         """把 src_dir 的条目移到 dst_dir；遇到第一个失败就停下，返回已移动的名字。
 
         失败后继续搬只会让「半成品」更大，调用方也没法回滚。返回值用于
         出错时把已经搬过去的东西搬回来。
+
+        ``only`` 用于预设组部分加载：只移动选中的枪包，未选中的留在父预设目录。
         """
         if not src_dir.exists():
             return []
         exclude = exclude or []
-        items = [i for i in src_dir.iterdir() if i.name not in exclude]
+        items = [i for i in src_dir.iterdir()
+                 if i.name not in exclude and (only is None or i.name in only)]
         total = len(items)
         moved: list[str] = []
         for i, item in enumerate(items):
@@ -1000,7 +1296,10 @@ class PresetManager:
                      "INFO", verbose=True)
         return True
 
-    def apply_preset(self, preset_name: str, progress_callback=None) -> bool:
+    def apply_preset(self, preset_name: str, progress_callback=None,
+                     selection: set[str] | None = None,
+                     theme_ids: list[str] | None = None,
+                     full: bool = False) -> bool:
         if preset_name not in self.presets:
             return False
         if not self.tacz_path or not self.tacz_path.exists():
@@ -1010,14 +1309,34 @@ class PresetManager:
             if info.get('applied', False):
                 current_applied = name
                 break
-        if current_applied == preset_name:
+        # 同一个预设重新应用（例如换一组主题包）必须继续走回收/重装，
+        # 不能因为 applied 已经是它就提前返回。
+        if current_applied == preset_name and selection is None:
             return True
 
         target_preset = self.presets[preset_name]
         target_path = Path(target_preset['path'])
         protected_all = self.PROTECTED_FILES + self.PROTECTED_DIRS
-        metadata = ('description.txt', 'index.json', 'version.txt')
+        metadata = ('description.txt', 'index.json', 'version.txt',
+                    themes_mod.FILENAME)
         tacz = Path(self.tacz_path)
+        selected = set(selection) if selection is not None else None
+        if selected is not None:
+            if not selected:
+                self.log.log("没有选择任何主题包，已取消应用", 'WARNING')
+                return False
+            available = {item.name for item in target_path.iterdir()
+                         if item.name not in metadata
+                         and item.name not in protected_all}
+            if current_applied == preset_name:
+                # 同一预设换主题包时，已加载的文件当前在 tacz 里。
+                available |= {item.name for item in tacz.iterdir()
+                              if item.name not in protected_all}
+            missing = sorted(selected - available)
+            if missing:
+                self.log.log(
+                    f"主题包引用的枪包不存在：{missing[:6]}", 'ERROR')
+                return False
         cur_info = self.presets.get(current_applied) if current_applied else None
         cur_path = Path(cur_info['path']) if cur_info else None
         phase = "preflight"
@@ -1088,21 +1407,36 @@ class PresetManager:
 
             phase = "load"
             moved_target = self._move_items(target_path, tacz, list(metadata),
-                                            progress_callback)
+                                            progress_callback, only=selected)
             if not isinstance(moved_target, (list, tuple)):
                 moved_target = []
-            remaining = [p.name for p in target_path.iterdir()
-                         if p.name not in metadata]
-            if remaining:
-                raise OSError(f"{len(remaining)} 个枪包没能移入 tacz：{remaining[:3]}")
+            if selected is not None:
+                missing = sorted(name for name in selected
+                                 if not (tacz / name).exists())
+                if missing:
+                    raise OSError(
+                        f"{len(missing)} 个主题包枪包没能移入 tacz：{missing[:3]}")
+            else:
+                remaining = [p.name for p in target_path.iterdir()
+                             if p.name not in metadata]
+                if remaining:
+                    raise OSError(
+                        f"{len(remaining)} 个枪包没能移入 tacz：{remaining[:3]}")
 
             phase = "done"
             target_preset['applied'] = True
             self._update_preset_status(target_path, True)
             self.current_preset = preset_name
+            self._set_theme_state(
+                preset_name,
+                theme_ids if selected is not None else [],
+                full=bool(full or selected is None))
             self.save_cache()
-            self.log.log(f"成功应用预设 '{preset_name}' (移动了 {len(moved_target)} 个枪包)",
-                         'SUCCESS')
+            detail = (f"，主题包 {len(theme_ids or [])} 个" if selected is not None
+                      else "，完整加载")
+            self.log.log(
+                f"成功应用预设 '{preset_name}' (移动了 {len(moved_target)} 个枪包{detail})",
+                'SUCCESS')
             return True
         except Exception as e:
             self.log.log(f"应用预设失败: {e}", 'ERROR')
@@ -1190,8 +1524,19 @@ class PresetManager:
         try:
             if from_tacz and self.tacz_path:
                 gunpacks = self._get_gunpacks_from_folder(self.tacz_path)
-                self.log.log(f"从Tacz读取到 {len(gunpacks)} 个枪包", 'INFO',
-                          verbose=True)
+                if self.is_group(preset_name):
+                    # 部分加载时，未选中的枪包还留在父预设目录；只扫 tacz
+                    # 会把父索引缩水成子集，造成下一次应用丢枪包。
+                    tacz_count = len(gunpacks)
+                    merged = self._get_gunpacks_from_folder(preset_path)
+                    merged.update(gunpacks)
+                    gunpacks = merged
+                    self.log.log(
+                        f"预设组索引合并：tacz {tacz_count} 个 + 预设目录，"
+                        f"共 {len(gunpacks)} 个", 'INFO', verbose=True)
+                else:
+                    self.log.log(f"从Tacz读取到 {len(gunpacks)} 个枪包", 'INFO',
+                              verbose=True)
             else:
                 gunpacks = self._get_gunpacks_from_folder(preset_path)
                 self.log.log(f"从预设 '{preset_name}' 读取到 {len(gunpacks)} 个枪包",
@@ -1216,6 +1561,12 @@ class PresetManager:
         if preset_name not in self.presets:
             return {}
         preset_info = self.presets[preset_name]
+        if self.is_group(preset_name):
+            # 预设组始终展示父预设全量清单；部分加载只影响 tacz 里实际有
+            # 哪些文件，不能把 UI 的枪包列表变成子集。
+            if preset_info.get('gunpacks'):
+                return preset_info['gunpacks']
+            return self._get_gunpacks_from_folder(Path(preset_info['path']))
         if preset_info.get('applied', False):
             if self.tacz_path and self.tacz_path.exists():
                 return self._get_gunpacks_from_folder(self.tacz_path)

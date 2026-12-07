@@ -1,0 +1,15 @@
+{
+  "synthetic": true,
+  "steps": [
+    {
+      "operation": "upload warning",
+      "manifest": "v1.0.0"
+    },
+    {
+      "operation": "double click check",
+      "submissions": 1
+    }
+  ],
+  "ok": true,
+  "pageErrors": []
+}

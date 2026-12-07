@@ -1,0 +1,78 @@
+{
+  "synthetic": true,
+  "steps": [
+    {
+      "method": "pack.open",
+      "terminal": "job.done"
+    },
+    {
+      "operation": "upgrade group",
+      "defaultTheme": "全部枪包"
+    },
+    {
+      "operation": "create themes",
+      "names": [
+        "全部枪包",
+        "现代",
+        "共享"
+      ]
+    },
+    {
+      "method": "preset.apply",
+      "terminal": "job.done"
+    },
+    {
+      "operation": "partial apply",
+      "tacz": [
+        "alpha.zip",
+        "beta.zip"
+      ],
+      "parentGunpacks": [
+        "gamma.zip",
+        "beta.zip",
+        "alpha.zip"
+      ]
+    },
+    {
+      "method": "online.publish.new",
+      "terminal": "job.done"
+    },
+    {
+      "operation": "publish group",
+      "themeIndex": "_pulses_themes.66251f6b.cfg",
+      "tacz": [
+        "alpha.zip",
+        "beta.zip"
+      ]
+    },
+    {
+      "method": "online.publish.auto",
+      "terminal": "job.done"
+    },
+    {
+      "operation": "theme-only publish",
+      "version": "v1.0.1"
+    },
+    {
+      "operation": "downgrade keeps tacz",
+      "tacz": [
+        "alpha.zip",
+        "beta.zip"
+      ]
+    },
+    {
+      "method": "online.add",
+      "terminal": "job.done"
+    },
+    {
+      "operation": "player add installs theme index",
+      "themes": [
+        "全部枪包",
+        "现代改",
+        "共享"
+      ]
+    }
+  ],
+  "ok": true,
+  "pageErrors": []
+}

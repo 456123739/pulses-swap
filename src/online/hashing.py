@@ -34,6 +34,7 @@ EXCLUDED_NAMES = {
     "tacz-pre.toml", "blacklist.txt",
     # 云端 manifest 自己（正常不会出现在预设目录里，防止手工放进去被当枪包）
     "_pulses_manifest.cfg", "_pulses_manifest.txt",
+    "_pulses_themes.json", "_pulses_themes.cfg",
 }
 # TACZ 自己创建的默认枪目录：不上传、不下载、不进 manifest。
 # 真实目录名是 tacz_default_gun；带连字符的写法也一并兼容，避免用户手工
@@ -59,6 +60,7 @@ def is_metadata_name(name: str) -> bool:
     lowered = str(name).lower()
     return (lowered in _EXCLUDED_NAMES_LOWER
             or lowered in _EXCLUDED_DIRS_LOWER
+            or lowered.startswith("_pulses_themes.backup-")
             or _is_ignored(name))
 
 

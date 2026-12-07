@@ -173,6 +173,7 @@ function Modal({ modal, onClose }) {
   const [uploadVersion, setUploadVersion] = useState('')
   const [uploadNotes, setUploadNotes] = useState('')
   const [repairAck, setRepairAck] = useState(false)
+  const [minecraftAck, setMinecraftAck] = useState(false)
   const [error, setError] = useState('')
   const [pending, setPending] = useState(false)
   const submitted = useRef(false)
@@ -180,7 +181,7 @@ function Modal({ modal, onClose }) {
   const previousFocus = useRef(null)
   useEffect(() => {
     setValue(modal?.value || ''); setPassword(''); submitted.current = false
-    setRepairAck(false); setError(''); setPending(false)
+    setRepairAck(false); setMinecraftAck(false); setError(''); setPending(false)
     if (!modal) return undefined
     previousFocus.current = document.activeElement
     const timer = setTimeout(() => cardRef.current?.focus(), 0)
@@ -204,6 +205,10 @@ function Modal({ modal, onClose }) {
       setError('请先勾选“我已确认云端枪包没有被修改过”')
       return
     }
+    if (modal.kind === 'minecraft' && !minecraftAck) {
+      setError('请先确认已完全退出 Minecraft，上传完成前不会启动游戏')
+      return
+    }
     const callback = modal.onConfirm
     const payload = modal.kind === 'login'
       ? { username: value, password }
@@ -216,8 +221,8 @@ function Modal({ modal, onClose }) {
     setPending(true)
     submitted.current = true
     try {
-      await Promise.resolve(callback(payload))
-      onClose()                       // 只有成功才关窗，失败保留已填内容
+      const outcome = await Promise.resolve(callback(payload))
+      if (outcome !== false) onClose() // 回调主动接管下一个弹窗时保持当前窗
     } catch (err) {
       setError(err?.message || '操作失败，请再试一次')
       submitted.current = false
@@ -333,10 +338,22 @@ function Modal({ modal, onClose }) {
             </label>
           </>
         )}
+        {modal.kind === 'minecraft' && (
+          <>
+            <div className="mc-warning-box">
+              <strong>⚠ 上传完成前不要启动 Minecraft。</strong>
+              <p>上传时会把枪包从 tacz 收回数据库，游戏内会暂时没有枪包。如果游戏占用了文件，上传会失败，预设可能无法自动换回。</p>
+            </div>
+            <label className="repair-confirm">
+              <input type="checkbox" checked={minecraftAck} onChange={(e) => setMinecraftAck(e.target.checked)} />
+              我已完全退出 Minecraft，上传完成前不会启动游戏
+            </label>
+          </>
+        )}
         {error && <p className="modal-error" role="alert">{error}</p>}
         <div className="modal-actions">
           <button className="btn ghost" onClick={onClose}>取消</button>
-          <button className="btn primary" disabled={pending || (modal.kind === 'repair' && !repairAck)} onClick={submit}>{pending ? '处理中…' : (modal.confirm || '确定')}</button>
+          <button className="btn primary" disabled={pending || (modal.kind === 'repair' && !repairAck) || (modal.kind === 'minecraft' && !minecraftAck)} onClick={submit}>{pending ? '处理中…' : (modal.confirm || '确定')}</button>
         </div>
       </motion.div>
     </div>
@@ -423,6 +440,7 @@ function JobBar({ busy, onCancel }) {
         {speedText && <span className="job-bar-speed">{speedText}</span>}
         {busy.cancelable && onCancel && <button className="btn tiny ghost" onClick={onCancel}>取消</button>}
       </div>
+      {busy.guard === 'minecraft' && <div className="job-guard">请勿启动 Minecraft · 上传完成后会自动换回</div>}
     </div>
   )
 }
@@ -497,6 +515,9 @@ function nextStepOf(snap) {
     if (extra > 0) {
       return { tone: 'warn', title: `云端有多余 ${extra} 项`, text: '一键上传不会删除云端多余文件；需要的话可在「云端文件」里单独处理。', cta: '', action: '' }
     }
+    if (selected.theme_changed || selected.theme_removed) {
+      return { tone: 'todo', title: '主题包配置有更新', text: '枪包没有变化，但主题包名称、说明或勾选变了；一键上传只会更新主题包索引。', cta: '上传主题包', action: 'publishAuto' }
+    }
     return { tone: 'done', title: '云端已是最新', text: '刚刚检查过，没有差异；有改动时这里会提示。', cta: '', action: '' }
   }
   if (lastFailed) {
@@ -508,6 +529,9 @@ function nextStepOf(snap) {
   if (pending + extra > 0) {
     return { tone: 'todo', title: `有 ${pending + extra} 项可以处理`, text: '点「一键更新」，只下载有变化的枪包；已替换的预设会自动收回再换回去。', cta: '一键更新', action: 'sync' }
   }
+  if (selected.theme_changed || selected.theme_removed) {
+    return { tone: 'todo', title: '主题包配置有更新', text: '云端更新了主题包划分；一键更新会安装新索引，并按原来的主题选择重新应用。', cta: '一键更新', action: 'sync' }
+  }
   if (!selected.applied) {
     return { tone: 'ready', title: '可以替换到游戏里', text: '点「一键替换」，把这个预设的枪包写进整合包的 tacz；替换前会再确认一次。', cta: '一键替换', action: 'apply' }
   }
@@ -517,13 +541,13 @@ function nextStepOf(snap) {
   return { tone: 'done', title: '已经是最新', text: '需要换一组枪包时，随时可以重新替换。', cta: '', action: '' }
 }
 
-function NextStep({ step, onAct }) {
+function NextStep({ step, onAct, busy }) {
   if (!step) return null
   return (
-    <section className={`next-step tone-${step.tone}`} aria-label="下一步">
+    <section className={`next-step tone-${step.tone} ${busy ? 'is-running' : ''}`} aria-label="下一步" aria-busy={busy || undefined}>
       <span className="next-dot" aria-hidden="true" />
-      <div className="next-copy"><strong>{step.title}</strong><span>{step.text}</span></div>
-      {step.cta && <button className="btn small" onClick={() => onAct(step.action)}>{step.cta}</button>}
+      <div className="next-copy"><strong>{busy ? (busy.title || '正在运行') : step.title}</strong><span>{busy ? (busy.text || '请稍候，完成后会自动刷新') : step.text}</span></div>
+      {step.cta && <button className="btn small" disabled={Boolean(busy)} onClick={() => onAct(step.action)}>{busy ? '运行中…' : step.cta}</button>}
     </section>
   )
 }
@@ -552,7 +576,7 @@ function GunpackLegend({ summary, role, bound }) {
   )
 }
 
-function PresetRow({ item, selected, role, onSelect, onRename, onDelete, onDetails, onUpdate }) {
+function PresetRow({ item, selected, role, busy, onSelect, onRename, onDelete, onDetails, onUpdate }) {
   const pending = actionCount(item, role)
   const updateWord = role === 'developer' ? '上传' : '更新'
   const accent = presetAccent(item.name)
@@ -595,6 +619,7 @@ function PresetRow({ item, selected, role, onSelect, onRename, onDelete, onDetai
           <button className="mini-btn" data-testid={`preset-update-${item.name}`}
             data-quiet={!item.needs_update || undefined}
             title={item.check_summary || (item.checked_at ? '已是最新' : '还没检查过，点一下会检查并更新')}
+            disabled={busy}
             onClick={(e) => { e.stopPropagation(); onUpdate(item) }}>
             <Icon name="refresh" size={12} />{updateWord}{pending > 0 ? ` ${pending}` : ''}
             <Hint text={role === 'developer'
@@ -604,11 +629,12 @@ function PresetRow({ item, selected, role, onSelect, onRename, onDelete, onDetai
         )}
         <div className="row-menu-wrap">
           <button className="row-menu-btn" aria-haspopup="menu" aria-expanded={menuOpen}
-            aria-label="更多操作" onClick={() => setMenuOpen((v) => !v)}>⋯</button>
+            aria-label="更多操作" disabled={busy} onClick={() => setMenuOpen((v) => !v)}>⋯</button>
         </div>
       </div>
       <span className="preset-meta" title={item.check_summary || ''}>
         {item.version || 'v1.0.0'} · {item.count || 0} 个枪包
+        {item.group ? ` · ${item.theme_count || 0} 个主题包` : ''}
         {item.last_op && item.last_op.ok === false ? ` · 上次失败：${item.last_op.message || '查看日志'}`
           : item.needs_update && item.check_summary ? ` · ${item.check_summary}` : ''}
       </span>
@@ -621,8 +647,8 @@ function PresetRow({ item, selected, role, onSelect, onRename, onDelete, onDetai
             transition={{ type: 'spring', stiffness: 420, damping: 34, mass: 0.7 }}>
             <div className="row-menu-inner">
               <button role="menuitem" onClick={() => { setMenuOpen(false); onDetails(item) }}>详情</button>
-              <button role="menuitem" onClick={() => { setMenuOpen(false); onRename(item) }}>重命名</button>
-              <button role="menuitem" className="danger" onClick={() => { setMenuOpen(false); onDelete(item) }}>删除</button>
+              <button role="menuitem" disabled={busy} onClick={() => { setMenuOpen(false); onRename(item) }}>重命名</button>
+              <button role="menuitem" className="danger" disabled={busy} onClick={() => { setMenuOpen(false); onDelete(item) }}>删除</button>
             </div>
           </motion.div>
         )}
@@ -631,7 +657,7 @@ function PresetRow({ item, selected, role, onSelect, onRename, onDelete, onDetai
   )
 }
 
-function PresetItemRow({ item, selected, role, onSelect, onRename, onDelete, onDetails, onUpdate }) {
+function PresetItemRow({ item, selected, role, busy, onSelect, onRename, onDelete, onDetails, onUpdate }) {
   const controls = useDragControls()
   return (
     <Reorder.Item value={item.name} as="div" className="preset-item"
@@ -640,10 +666,215 @@ function PresetItemRow({ item, selected, role, onSelect, onRename, onDelete, onD
       transition={SPRING}>
       <button className="preset-grip" aria-label="拖动排序" title="按住拖动排序"
         onPointerDown={(e) => { e.preventDefault(); controls.start(e) }}>⠿</button>
-      <PresetRow item={item} selected={selected} role={role}
+      <PresetRow item={item} selected={selected} role={role} busy={busy}
         onSelect={onSelect} onRename={onRename} onDelete={onDelete}
         onDetails={onDetails} onUpdate={onUpdate} />
     </Reorder.Item>
+  )
+}
+
+
+function formatBytes(value) {
+  const n = Number(value) || 0
+  if (n < 1024) return `${n} B`
+  const units = ['KB', 'MB', 'GB', 'TB']
+  let size = n
+  let unit = -1
+  while (size >= 1024 && unit < units.length - 1) { size /= 1024; unit += 1 }
+  return `${size.toFixed(size >= 10 ? 0 : 1)} ${units[unit]}`
+}
+
+function ThemeManager({ preset, data, loading, error, busy, onClose, onSave, onDowngrade, confirm, toast }) {
+  const [draft, setDraft] = useState([])
+  const [current, setCurrent] = useState(0)
+  const [search, setSearch] = useState('')
+  const [localError, setLocalError] = useState('')
+  const [saving, setSaving] = useState(false)
+  const savingRef = useRef(false)
+  const dirtyRef = useRef(false)
+  useEffect(() => {
+    if (!data?.themes) return
+    setDraft(JSON.parse(JSON.stringify(data.themes)))
+    setCurrent(0)
+    setSearch('')
+    setLocalError('')
+    dirtyRef.current = false
+  }, [data?.revision, data?.themes])
+  if (!preset) return null
+  const theme = draft[current]
+  const dirty = Boolean(data?.themes) && JSON.stringify(draft) !== JSON.stringify(data.themes)
+  dirtyRef.current = dirty
+  const requestClose = () => {
+    if (saving) return
+    if (dirty) confirm('放弃修改？', '主题包有未保存的修改，关闭后会丢失。', onClose)
+    else onClose()
+  }
+  const change = (patch) => {
+    setDraft((items) => items.map((item, i) => i === current ? { ...item, ...patch } : item))
+    setLocalError('')
+  }
+  const addTheme = () => {
+    if (savingRef.current || busy) return
+    let number = draft.length + 1
+    const names = new Set(draft.map((item) => String(item.name || '').trim().toLowerCase()))
+    while (names.has(`主题包 ${number}`.toLowerCase())) number += 1
+    setDraft((items) => [...items, { id: '', name: `主题包 ${number}`, description: '', gunpacks: [] }])
+    setCurrent(draft.length)
+    setSearch('')
+    setLocalError('')
+  }
+  const removeTheme = () => {
+    if (draft.length <= 1) { setLocalError('至少保留一个主题包；不想用主题包请点「改回普通预设」'); return }
+    confirm('删除主题包', `删除「${theme?.name || '这个主题包'}」？只会删除这份主题划分，不会删除任何枪包；其他主题包不受影响。`, () => {
+      setDraft((items) => items.filter((_, i) => i !== current))
+      setCurrent((value) => Math.max(0, Math.min(value, draft.length - 2)))
+      setLocalError('')
+    })
+  }
+  const save = async () => {
+    if (savingRef.current || busy) return
+    if (!draft.length) { setLocalError('至少保留一个主题包'); return }
+    savingRef.current = true
+    setSaving(true); setLocalError('')
+    try { await onSave(draft); toast?.('主题包已保存', 'success') }
+    catch (err) { setLocalError(err?.message || '保存失败') }
+    finally { savingRef.current = false; setSaving(false) }
+  }
+  const packs = data?.gunpacks || []
+  const filtered = packs.filter((item) => !search.trim() || item.name.toLowerCase().includes(search.trim().toLowerCase()))
+  const selected = new Set(theme?.gunpacks || [])
+  const toggle = (name) => {
+    if (!theme) return
+    const next = new Set(selected)
+    next.has(name) ? next.delete(name) : next.add(name)
+    change({ gunpacks: [...next] })
+  }
+  const selectAll = () => change({ gunpacks: filtered.map((item) => item.name) })
+  const clearAll = () => change({ gunpacks: [] })
+  const assignedNames = new Set(draft.flatMap((item) => item.gunpacks || []))
+  const shareCount = {}
+  for (const item of draft) for (const name of item.gunpacks || []) shareCount[name] = (shareCount[name] || 0) + 1
+  const liveShared = Object.values(shareCount).filter((count) => count > 1).length
+  return (
+    <div className="modal-mask theme-mask" onMouseDown={(e) => { if (e.target === e.currentTarget) requestClose() }}>
+      <motion.div className="theme-modal" role="dialog" aria-modal="true" aria-label="主题包管理"
+        initial={{ opacity: 0, scale: 0.97, y: 10 }} animate={{ opacity: 1, scale: 1, y: 0 }}
+        transition={{ type: 'spring', stiffness: 360, damping: 30 }}>
+        <div className="theme-modal-head">
+          <div><span className="eyebrow">PRESET GROUP</span><h2>主题包 · {preset.name}</h2></div>
+          <button className="icon-btn" aria-label="关闭" onClick={requestClose}><Icon name="close" /></button>
+        </div>
+        <div className="theme-stats">
+          <span><b>{draft.length}</b> 个主题包</span>
+          <span><b>{assignedNames.size}</b> / {packs.length} 已分配</span>
+          <span><b>{Math.max(0, packs.length - assignedNames.size)}</b> 未分配</span>
+          <span><b>{liveShared}</b> 共享枪包</span>
+          <Hint text="一个枪包可以同时属于多个主题包；玩家应用时按并集去重，同一个枪包只加载一次。" />
+        </div>
+        {loading ? <div className="theme-loading">正在读取主题包…</div> : error ? <div className="theme-error">{error}</div> : !data?.group ? <div className="theme-error">这个预设不是预设组</div> : (
+          <>
+            <div className="theme-body">
+              <aside className="theme-list">
+                <div className="theme-list-head"><span>主题包</span><button className="text-btn" onClick={addTheme} disabled={saving || busy}>+ 新建</button></div>
+                <div className="theme-list-scroll">
+                  {draft.map((item, i) => (
+                    <button key={`${item.id || 'new'}-${i}`} className={`theme-item ${i === current ? 'active' : ''}`} onClick={() => { setCurrent(i); setSearch(''); setLocalError('') }}>
+                      <span className="theme-item-name">{item.name || '未命名'}</span>
+                      <span className="theme-item-count">{item.gunpacks?.length || 0}</span>
+                    </button>
+                  ))}
+                </div>
+                <button className="btn small ghost downgrade-btn" disabled={saving || busy} onClick={() => confirm('改回普通预设', '主题包划分会被删除（会留一份备份），枪包一个都不会少。当前已经应用的枪包保持原样，不会收回或重新加载。', onDowngrade)}>改回普通预设</button>
+              </aside>
+              <section className="theme-editor">
+                {theme ? <>
+                  <div className="theme-fields">
+                    <label className="field"><span>名称</span><input value={theme.name} maxLength={40} disabled={saving || busy} onChange={(e) => change({ name: e.target.value })} /></label>
+                    <label className="field"><span>说明（可选）</span><input value={theme.description || ''} maxLength={500} disabled={saving || busy} onChange={(e) => change({ description: e.target.value })} placeholder="例如：主玩现代枪械时选这个" /></label>
+                  </div>
+                  <div className="theme-pack-toolbar">
+                    <input className="theme-search" value={search} onChange={(e) => setSearch(e.target.value)} placeholder="搜索枪包…" />
+                    <button className="text-btn" onClick={selectAll} disabled={saving || busy}>全选当前</button>
+                    <button className="text-btn" onClick={clearAll} disabled={saving || busy}>清空</button>
+                  </div>
+                  <div className="theme-pack-list">
+                    {filtered.length === 0 ? <p className="muted pad">{packs.length ? '没有匹配的枪包' : '这个预设还没有枪包'}</p> : filtered.map((pack) => {
+                      const checked = selected.has(pack.name)
+                      const others = (pack.themes || []).filter((name) => name !== theme.name)
+                      return (
+                        <label className={`theme-pack-row ${checked ? 'checked' : ''}`} key={pack.name}>
+                          <input type="checkbox" checked={checked} disabled={saving || busy} onChange={() => toggle(pack.name)} />
+                          <span className="theme-pack-name">{pack.name}</span>
+                          <span className="theme-pack-size">{formatBytes(pack.size)}</span>
+                          {others.length > 0 && <span className="theme-pack-owner">也属于：{others.join('、')}</span>}
+                          {!pack.assigned && <span className="theme-pack-owner unassigned">未分配</span>}
+                        </label>
+                      )
+                    })}
+                  </div>
+                  <div className="theme-editor-foot"><span>已选 {selected.size} 个 · {formatBytes((theme.gunpacks || []).reduce((sum, name) => sum + (packs.find((p) => p.name === name)?.size || 0), 0))}</span>
+                    <div className="button-row"><button className="btn ghost small danger-text" onClick={removeTheme} disabled={saving || busy}>删除主题包</button><button className="btn primary small" onClick={save} disabled={saving || busy || !dirty}>{saving ? '保存中…' : '保存主题包'}</button></div></div>
+                </> : <div className="theme-loading">还没有主题包，点左侧「+ 新建」</div>}
+              </section>
+            </div>
+            {(localError || data?.error) && <p className="modal-error" role="alert">{localError || data.error}</p>}
+          </>)}
+      </motion.div>
+    </div>
+  )
+}
+
+function ThemePicker({ preset, data, busy, onClose, onApply }) {
+  const themes = data?.themes || []
+  const [selected, setSelected] = useState(() => new Set(
+    data?.state?.mode === 'themes' ? data.state.themes : themes.map((item) => item.id)))
+  const [full, setFull] = useState(false)
+  const [error, setError] = useState('')
+  const names = new Set()
+  let size = 0
+  for (const theme of themes) {
+    if (!selected.has(theme.id) && !full) continue
+    for (const name of theme.gunpacks || []) {
+      if (names.has(name)) continue
+      names.add(name)
+      size += (data?.gunpacks || []).find((item) => item.name === name)?.size || 0
+    }
+  }
+  const total = full ? (data?.stats?.total || 0) : names.size
+  const totalSize = full ? (data?.gunpacks || []).reduce((sum, item) => sum + (item.size || 0), 0) : size
+  const toggle = (id) => {
+    if (full) return
+    const next = new Set(selected)
+    next.has(id) ? next.delete(id) : next.add(id)
+    setSelected(next); setError('')
+  }
+  const submit = () => {
+    if (!full && selected.size === 0) { setError('请至少选择一个主题包'); return }
+    onApply(full ? [] : [...selected], full)
+  }
+  return (
+    <div className="modal-mask theme-mask" onMouseDown={(e) => { if (e.target === e.currentTarget) onClose() }}>
+      <motion.div className="modal-card theme-picker" role="dialog" aria-modal="true" aria-labelledby="theme-picker-title"
+        initial={{ opacity: 0, scale: 0.96, y: 10 }} animate={{ opacity: 1, scale: 1, y: 0 }}
+        transition={{ type: 'spring', stiffness: 380, damping: 30 }}>
+        <div className="modal-head"><h3 id="theme-picker-title">替换「{preset.name}」</h3><button className="icon-btn" aria-label="关闭" onClick={onClose}><Icon name="close" /></button></div>
+        <p className="modal-body">勾选要加载的主题包；没勾的枪包会留在预设目录，不会进游戏。多个主题包含同一个枪包时只加载一次。</p>
+        <div className="theme-picker-list">
+          {themes.map((theme) => (
+            <label className={`theme-picker-row ${full ? 'disabled' : ''}`} key={theme.id}>
+              <input type="checkbox" checked={!full && selected.has(theme.id)} disabled={full || busy} onChange={() => toggle(theme.id)} />
+              <span className="theme-picker-name">{theme.name}</span>
+              <span className="theme-picker-meta">{theme.gunpacks?.length || 0} 个 · {formatBytes((theme.gunpacks || []).reduce((sum, name) => sum + ((data.gunpacks || []).find((item) => item.name === name)?.size || 0), 0))}</span>
+              {theme.description && <span className="theme-picker-desc">{theme.description}</span>}
+            </label>
+          ))}
+        </div>
+        <label className="theme-full-toggle"><input type="checkbox" checked={full} disabled={busy} onChange={(e) => { setFull(e.target.checked); setError('') }} />完整加载全部枪包（不按主题筛选）</label>
+        <div className="theme-picker-summary">将加载 <b>{total}</b> 个枪包 · {formatBytes(totalSize)}</div>
+        {error && <p className="modal-error" role="alert">{error}</p>}
+        <div className="modal-actions"><button className="btn ghost" onClick={onClose} disabled={busy}>取消</button><button className="btn primary" onClick={submit} disabled={busy}>{busy ? '应用中…' : '应用所选主题包'}</button></div>
+      </motion.div>
+    </div>
   )
 }
 
@@ -718,7 +949,7 @@ function Home({ snap, actions, busy, publishNotes = '' }) {
             </div>
           : <span className="pill">未加载整合包</span>}
       </div>
-      <NextStep step={nextStep} onAct={runNext} />
+      <NextStep step={nextStep} onAct={runNext} busy={busy} />
 
       {!snap.pack.loaded ? (
         <>
@@ -789,6 +1020,7 @@ function Home({ snap, actions, busy, publishNotes = '' }) {
         </>
       ) : (
         <>
+          {busy?.guard === 'minecraft' && <div className="mc-guard-banner" role="status"><strong>请勿启动 Minecraft</strong><span>正在上传，完成后会自动换回枪包；现在启动游戏可能导致文件占用和上传失败。</span></div>}
           <motion.section className="home-hero" aria-label="主要操作"
             initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }}
             transition={{ duration: animations ? 0.34 : 0, ease: [0.22, 1, 0.36, 1] }}>
@@ -798,11 +1030,15 @@ function Home({ snap, actions, busy, publishNotes = '' }) {
               <span className="eyebrow">SELECTED PRESET</span>
               <div className="hero-title">
                 <h2>{selected ? selected.name : '选择一个预设'}</h2>
-                {selected && <span className={`pill ${selected.applied ? 'success' : ''}`}>{selected.applied ? '已应用' : '待替换'}</span>}
+                {selected?.group && <span className="pill group-pill">预设组 · {selected.theme_count} 个主题包</span>}
+                {selected && <span className={`pill ${selected.applied ? 'success' : ''}`}>{selected.applied ? (selected.applied_mode === 'themes' ? `已应用 · ${(selected.applied_themes || []).join(' + ') || '部分主题'}` : '已应用') : '待替换'}</span>}
               </div>
               <p>{selected
-                ? (selected.applied ? '这个预设已经写入整合包。需要恢复枪包时，可以重新替换。' : '把预设里的枪包写入当前整合包，替换前会再确认一次。')
+                ? (selected.group
+                  ? '这是预设组。可以只加载几个主题包，也可以完整加载全部枪包；替换前会再确认一次。'
+                  : (selected.applied ? '这个预设已经写入整合包。需要恢复枪包时，可以重新替换。' : '把预设里的枪包写入当前整合包，替换前会再确认一次。'))
                 : '从左侧预设列表选一个，再执行替换。'}</p>
+              {selected?.themes_outdated && <p className="auto-note warning-note">主题包已修改，重新应用后生效。<button className="text-btn" onClick={() => actions.apply(selected)}>重新应用</button></p>}
               <div className="hero-facts">
                 <span><b>{selected?.version || '—'}</b> 版本</span>
                 <span><b>{selected?.count ?? 0}</b> 个枪包</span>
@@ -820,7 +1056,7 @@ function Home({ snap, actions, busy, publishNotes = '' }) {
                 : <button className="btn hero-primary" disabled={!selected || busy || (selected?.count ?? 0) === 0}
                     title={(selected?.count ?? 0) === 0 ? '先导入枪包，再替换' : undefined}
                     onClick={() => selected && actions.apply(selected)}>
-                    <Icon name="check" size={21} />一键替换
+                    <Icon name="check" size={21} />{selected?.group ? '选择主题包替换' : '一键替换'}
                     <Hint text="把这个预设里的枪包写进整合包的 tacz。替换前会再确认一次，不会动别的文件。" />
                   </button>}
               {snap.role === 'player' ? <>
@@ -879,13 +1115,13 @@ function Home({ snap, actions, busy, publishNotes = '' }) {
             <section className="card presets-card">
               <div className="card-head">
                 <div><span className="eyebrow">PRESETS</span><h2>预设 <span className="count-badge">{snap.presets.length}</span></h2></div>
-                <div className="button-row"><button className="btn small ghost" onClick={() => actions.select(snap.selected)} disabled={!snap.selected}><Icon name="refresh" />刷新</button>
-                  <button className="btn small" onClick={() => actions.prompt('新建预设', '名称', '', (v) => actions.createPreset(v))}><Icon name="plus" />新建</button></div>
+                <div className="button-row"><button className="btn small ghost" onClick={() => actions.refreshPreset(snap.selected)} disabled={!snap.selected || busy}><Icon name="refresh" />刷新</button>
+                  <button className="btn small" disabled={busy} onClick={() => actions.prompt('新建预设', '名称', '', (v) => actions.createPreset(v))}><Icon name="plus" />新建</button></div>
               </div>
               <Reorder.Group axis="y" values={snap.presets.map((p) => p.name)}
                 onReorder={(order) => actions.reorderPresets(order)} className="preset-list" as="div">
                 {snap.presets.length === 0 ? <p className="muted pad">还没有预设</p> : snap.presets.map((p) => (
-                  <PresetItemRow key={p.name} item={p} selected={p.name === snap.selected} role={snap.role}
+                  <PresetItemRow key={p.name} item={p} selected={p.name === snap.selected} role={snap.role} busy={busy}
                     onSelect={actions.select} onRename={actions.rename} onDelete={actions.delete}
                     onDetails={actions.presetDetails}
                     onUpdate={(item) => (snap.role === 'developer' ? actions.publishAuto(item.name) : actions.syncAuto(item.name))} />
@@ -900,7 +1136,14 @@ function Home({ snap, actions, busy, publishNotes = '' }) {
                 {selected && <span className={`pill ${selected.applied ? 'success' : ''}`}>{selected.applied ? '已应用' : '未应用'}</span>}</div>
               {selected ? <>
                 <div className="detail-row"><span>版本</span><strong>{selected.version}</strong>
-                  <button className="text-btn" onClick={() => actions.prompt('修改版本号', '版本号', selected.version, (v) => actions.saveVersion(selected.name, v))}>修改</button></div>
+                  <button className="text-btn" disabled={busy} onClick={() => actions.prompt('修改版本号', '版本号', selected.version, (v) => actions.saveVersion(selected.name, v))}>修改</button></div>
+                <div className="detail-row"><span>主题包</span>
+                  {selected.group
+                    ? <><strong>{selected.theme_count} 个</strong><button className="text-btn" data-testid="manage-themes" disabled={busy || Boolean(selected.theme_error)} onClick={() => actions.manageThemes(selected)}>管理主题包</button></>
+                    : <><strong className="muted">未拆分</strong><button className="text-btn" data-testid="upgrade-group" disabled={busy || !(selected.count > 0)} onClick={() => actions.upgradeGroup(selected)}>拆分成主题包</button></>}
+                </div>
+                {selected.theme_error && <p className="auto-note warning-note">主题包索引不可用：{selected.theme_error}
+                  <button className="text-btn" onClick={() => actions.removeBrokenThemes(selected)}>移除索引并改回普通预设</button></p>}
                 <div className="detail-row"><span>枪包</span>
                   <button className="text-btn" data-testid="import-gunpacks" disabled={busy}
                     title={selected.applied ? '打开 TACZ 文件夹，放入枪包后自动刷新' : '打开预设文件夹，放入枪包后点刷新'}
@@ -942,6 +1185,7 @@ function Home({ snap, actions, busy, publishNotes = '' }) {
                           <i className="gp-dot" />
                           <Icon name="folder" size={15} />
                           <span className="gp-name">{g.name}</span>
+                          {(g.themes || []).length > 0 && <span className="gp-theme">{g.themes.join(' · ')}</span>}
                           <span className="muted">{g.type || 'zip'}</span>
                           {g.status
                             ? <span className="gp-badge" data-kind={g.status}>{statusLabel(g.status, snap.role)}</span>
@@ -1029,6 +1273,7 @@ function Manage({ snap, actions, busy, tab = 'overview', onTab, publishNotes = '
           {snap.presets.map((p) => {
             const failed = p.last_op && p.last_op.ok === false
             const label = failed ? '上次失败' : !p.bound ? '未绑定'
+              : (p.theme_changed || p.theme_removed) ? '主题包待同步'
               : p.needs_update ? `待处理 ${actionCount(p, snap.role)}`
               : p.checked_at ? '已同步' : '未检查'
             const tone = failed ? 'danger' : !p.bound ? '' : p.needs_update ? 'warning'
@@ -1136,7 +1381,9 @@ function Manage({ snap, actions, busy, tab = 'overview', onTab, publishNotes = '
             onClick={() => actions.confirm(
               isDeveloper ? '一键上传全部预设' : '一键更新全部预设',
               `将依次处理 ${boundCount} 个已绑定预设${isDeveloper ? '：逐个检查、递增版本并上传有变化的内容' : '：逐个检查并下载更新'}。中途失败会停下并保留已完成的结果。`,
-              () => (isDeveloper ? actions.publishAllAuto(publishNotes) : actions.syncAllAuto()))}>
+              () => {
+                return isDeveloper ? actions.publishAllAuto(publishNotes) : actions.syncAllAuto()
+              })}>
             <Icon name={isDeveloper ? 'upload' : 'cloud'} size={20} />{autoLabel}
             <Hint text={isDeveloper
               ? '遍历所有绑定过云端的预设：有变化就递增版本号上传，云端多余文件不会删。'
@@ -1191,6 +1438,7 @@ function Manage({ snap, actions, busy, tab = 'overview', onTab, publishNotes = '
               : !p.bound ? '' : p.needs_update ? 'warning' : p.checked_at ? 'success' : ''}`}>
               {p.last_op && p.last_op.ok === false ? '上次失败'
                 : !p.bound ? '未绑定'
+                : (p.theme_changed || p.theme_removed) ? '主题包待同步'
                 : p.needs_update ? `待处理 ${actionCount(p, snap.role)}`
                 : p.checked_at ? '已同步' : '未检查'}</span></span>
             <span className="muted pct-summary">{p.last_op && p.last_op.ok === false
@@ -1260,7 +1508,7 @@ function Manage({ snap, actions, busy, tab = 'overview', onTab, publishNotes = '
           {(snap.online.binding?.history || []).length === 0
             ? <p className="muted pad">还没有发布记录</p>
             : (snap.online.binding.history || []).slice(0, 4).map((h, i) =>
-              <div className="history-row" key={i}><strong>{h.version || 'v—'}</strong><span>{h.at ? new Date(h.at * 1000).toLocaleDateString() : ''}</span><span>{h.action === 'repair' ? '修复清单' : `上传 ${h.uploaded || 0}`}</span></div>)}
+              <div className="history-row" key={i}><strong>{h.version || 'v—'}</strong><span>{h.at ? new Date(h.at * 1000).toLocaleDateString() : ''}</span><span>{h.action === 'repair' ? '修复清单' : `上传 ${h.uploaded || 0}${h.theme ? ' · 主题包' : ''}`}</span></div>)}
         </section>
         <section className="card"><div className="card-head"><div><span className="eyebrow">SAFE DEFAULTS</span><h2>软件如何自动决策</h2></div></div>
           <div className="safety-lines">
@@ -1399,6 +1647,8 @@ export default function App() {
   const [busy, setBusy] = useState(null)
   const [toast, setToast] = useState(null)
   const [modal, setModal] = useState(null)
+  const [themeModal, setThemeModal] = useState(null)
+  const [applyPicker, setApplyPicker] = useState(null)
   const [cover, setCover] = useState({ active: false, phase: 'idle' })
   const [logs, setLogs] = useState([])
   const [dnd, setDnd] = useState(false)
@@ -1427,6 +1677,11 @@ export default function App() {
     setToast({ id: Date.now(), message, kind, action })
     toastTimer.current = setTimeout(() => setToast(null), action ? 9000 : 3200)
   }, [])
+
+  const refreshPreset = useCallback(async (name) => {
+    try { const state = await invoke('preset.refresh', { name }); setSnap(state); showToast('已重新扫描枪包', 'success') }
+    catch (err) { showToast(err.message, 'error') }
+  }, [showToast])
 
   const refresh = useCallback(async () => {
     try {
@@ -1570,6 +1825,10 @@ export default function App() {
   const confirm = useCallback((title, body, onConfirm) => {
     setModal({ kind: 'confirm', title, body, onConfirm })
   }, [])
+  const confirmMinecraft = useCallback((title, body, onConfirm) => {
+    setModal({ kind: 'minecraft', title, body, confirm: '继续上传', onConfirm })
+    return false
+  }, [])
 
   const startJob = useCallback(async (method, params, title) => {
     if (busyRef.current) { showToast('上一个操作还在进行，等它结束再点', 'warning'); return }
@@ -1579,7 +1838,8 @@ export default function App() {
       submittingJobRef.current = true
       pendingJobEvents.current = []
       lastJobRef.current = { method, params, title }
-      setBusy({ title, progress: 0, text: '准备中…' })
+      const guard = String(method || '').startsWith('online.publish') ? 'minecraft' : ''
+      setBusy({ title, progress: 0, text: '准备中…', guard })
       // 事件丢失（后端在 invoke 返回前就失败 / evaluate_js 被吞）时，最多锁 5 分钟
       if (busyTimer.current) clearTimeout(busyTimer.current)
       busyTimer.current = setTimeout(() => {
@@ -1695,8 +1955,85 @@ export default function App() {
     try { const state = await invoke('preset.version', { name, version }); setSnap(state); showToast('版本已保存', 'success') }
     catch (err) { showToast(err.message, 'error') }
   }, [showToast])
-  const apply = useCallback((item) => confirm('确认替换', `将应用「${item.name}」并替换 TACZ 枪包。`, () =>
-    startJob('preset.apply', { name: item.name }, '一键替换')), [confirm, startJob])
+  const manageThemes = useCallback(async (item) => {
+    setThemeModal({ preset: item, data: null, loading: true, error: '' })
+    try {
+      const data = await invoke('preset.themes.read', { name: item.name })
+      setThemeModal({ preset: item, data, loading: false, error: '' })
+    } catch (err) {
+      setThemeModal({ preset: item, data: null, loading: false, error: err.message })
+    }
+  }, [])
+
+  const saveThemes = useCallback(async (themes) => {
+    if (!themeModal?.preset?.name) throw new Error('没有选中的预设')
+    const out = await invoke('preset.themes.save', {
+      name: themeModal.preset.name, themes,
+    })
+    setSnap(out.state)
+    setThemeModal((current) => current ? {
+      ...current, data: out.group, loading: false, error: '',
+    } : current)
+    return out.group
+  }, [themeModal?.preset?.name])
+
+  const upgradeGroup = useCallback((item) => confirm('拆分成主题包',
+    `把「${item.name}」升级为预设组？不会移动任何枪包；软件会自动创建「全部枪包」主题，之后可以再拆出其他主题包。`,
+    async () => {
+      const out = await invoke('preset.group.upgrade', { name: item.name })
+      setSnap(out.state)
+      setThemeModal({ preset: { ...item, group: true }, data: out.group, loading: false, error: '' })
+      showToast('已创建「全部枪包」主题，可以直接使用', 'success')
+    }), [confirm, showToast])
+
+  const removeBrokenThemes = useCallback((item) => confirm('移除主题包索引',
+    `「${item.name}」的主题包索引无法读取。移除后预设会变回普通预设，枪包一个都不会少；当前 tacz 保持原样。`,
+    async () => {
+      const out = await invoke('preset.group.downgrade', { name: item.name })
+      setSnap(out.state)
+      showToast('已移除损坏的主题包索引，预设变回普通预设', 'success')
+    }), [confirm, showToast])
+
+  const downgradeGroup = useCallback(async () => {
+    const item = themeModal?.preset
+    if (!item) return
+    try {
+      const out = await invoke('preset.group.downgrade', { name: item.name })
+      setSnap(out.state)
+      setThemeModal(null)
+      showToast('已改回普通预设；当前枪包保持原样', 'success')
+    } catch (err) { showToast(err.message, 'error'); throw err }
+  }, [themeModal?.preset, showToast])
+
+  const applyWithThemes = useCallback((item, themes, full = false) => {
+    setApplyPicker(null)
+    startJob('preset.apply', { name: item.name, themes, full },
+      full ? '完整替换预设' : '应用主题包')
+  }, [startJob])
+
+  const apply = useCallback(async (item) => {
+    if (!item) return
+    if (!item.group) {
+      confirm('确认替换', `将应用「${item.name}」并替换 TACZ 枪包。替换前请先完全退出 Minecraft。`,
+        () => startJob('preset.apply', { name: item.name }, '一键替换'))
+      return
+    }
+    if (item.theme_error) {
+      confirm('主题包索引不可用', `主题包索引有问题：${item.theme_error}。可以跳过主题包，完整加载全部枪包。`,
+        () => startJob('preset.apply', { name: item.name, full: true }, '完整替换预设'))
+      return
+    }
+    try {
+      const data = await invoke('preset.themes.read', { name: item.name })
+      const themes = data?.themes || []
+      if (!themes.length || (themes.length === 1 && data?.stats?.assigned === data?.stats?.total)) {
+        confirm('确认替换', `将完整加载「${item.name}」的全部枪包。替换前请先完全退出 Minecraft。`,
+          () => startJob('preset.apply', { name: item.name, full: true }, '完整替换预设'))
+      } else {
+        setApplyPicker({ preset: item, data })
+      }
+    } catch (err) { showToast(err.message, 'error') }
+  }, [confirm, startJob, showToast])
 
   const cloudDelete = useCallback((kind, id, name, path = '') => confirm('删除云端内容',
     `删除${kind === 'folder' ? '文件夹' : '文件'}「${name}」？云端删除不可恢复；玩家如果已经下载则不受影响。`,
@@ -1770,10 +2107,37 @@ export default function App() {
   }), [confirm, showToast])
   const sync = useCallback((name, selection) => startJob('online.sync', { name, selection }, '同步预设'), [startJob])
   const syncAuto = useCallback((name) => startJob('online.sync.auto', { name }, '一键更新'), [startJob])
-  const publishAuto = useCallback((name, notes = '') => startJob('online.publish.auto', { name, notes }, '一键发布'), [startJob])
+  const publishAutoNow = useCallback((name, notes = '') => startJob('online.publish.auto', { name, notes }, '一键发布'), [startJob])
+  const publishAuto = useCallback((name, notes = '') => {
+    const preset = (snap.presets || []).find((item) => item.name === name)
+    if (preset?.applied) {
+      return confirmMinecraft(`上传「${name}」前请退出 Minecraft`,
+        `上传时会把「${name}」的枪包从 tacz 收回数据库，游戏内会暂时没有枪包。上传完成后软件会自动换回；请先完全退出游戏。`,
+        () => publishAutoNow(name, notes))
+    }
+    publishAutoNow(name, notes)
+  }, [snap.presets, confirmMinecraft, publishAutoNow])
   const syncAllAuto = useCallback(() => startJob('online.sync.all', {}, '一键更新全部'), [startJob])
-  const publishAllAuto = useCallback((notes = '') => startJob('online.publish.all', { notes }, '一键发布全部'), [startJob])
-  const publishNew = useCallback((name) => startJob('online.publish.new', { name }, '上传到云端'), [startJob])
+  const publishAllAutoNow = useCallback((notes = '') => startJob('online.publish.all', { notes }, '一键发布全部'), [startJob])
+  const publishAllAuto = useCallback((notes = '') => {
+    const affected = (snap.presets || []).filter((item) => item.bound && item.applied)
+    if (affected.length) {
+      return confirmMinecraft('上传全部预设前请退出 Minecraft',
+        `本次会收回 ${affected.length} 个已应用预设的枪包：${affected.map((item) => item.name).slice(0, 4).join('、')}${affected.length > 4 ? '…' : ''}。上传完成前不要启动游戏，软件会逐个换回。`,
+        () => publishAllAutoNow(notes))
+    }
+    publishAllAutoNow(notes)
+  }, [snap.presets, confirmMinecraft, publishAllAutoNow])
+  const publishNewNow = useCallback((name, params = {}) => startJob('online.publish.new', { name, ...params }, '上传到云端'), [startJob])
+  const publishNew = useCallback((name) => {
+    const preset = (snap.presets || []).find((item) => item.name === name)
+    if (preset?.applied) {
+      return confirmMinecraft(`上传「${name}」前请退出 Minecraft`,
+        `上传时会把「${name}」的枪包从 tacz 收回数据库。请先完全退出游戏，上传完成后软件会自动换回。`,
+        () => publishNewNow(name))
+    }
+    publishNewNow(name)
+  }, [snap.presets, confirmMinecraft, publishNewNow])
   const diagnose = useCallback(async () => {
     try {
       const out = await invoke('system.net.diagnose', { preset: snap.selected || '' })
@@ -1794,11 +2158,19 @@ export default function App() {
       cloudPath: `/PulsesSwap/${name}`, version: preset?.version || 'v1.0.0', notes: '',
       confirm: '开始上传',
       onConfirm: async ({ cloud_path, version, notes }) => {
-        await startJob('online.publish.new',
+        const run = () => startJob('online.publish.new',
           { name, cloud_path, version, notes }, '上传到云端')
+        const target = (snap.presets || []).find((item) => item.name === name)
+        if (target?.applied) {
+          confirmMinecraft(`上传「${name}」前请退出 Minecraft`,
+            `上传时会把「${name}」的枪包从 tacz 收回数据库。请先完全退出游戏，上传完成后软件会自动换回。`,
+            run)
+          return false
+        }
+        await run()
       },
     })
-  }, [snap.presets, publishNew, startJob])
+  }, [snap.presets, confirmMinecraft, startJob])
   const repairManifest = useCallback(async (name) => {
     if (busyRef.current) { showToast('上一个操作还在进行，等它结束再点', 'warning'); return }
     try {
@@ -1930,7 +2302,7 @@ export default function App() {
         ? { ...m, details: { error: err.message } } : m))
     }
   }, [refresh, showToast])
-  const actions = { openPack, openCloud, startJob, reorderPresets, detach, cloudDelete, openTacz, clearCache, clearLogs, addFromCloud, openDatabase, select, createPreset, rename, delete: remove, saveVersion, apply, bind, unbind, check, sync, syncAuto, publishAuto, syncAllAuto, publishAllAuto, publishNew, openUpload, publishPlan, repairManifest, diagnose, publish, login, logout, updateSettings, switchRole, prompt, confirm, toast: showToast, navigate, cancelJob, presetDetails: openPresetDetail, importGunpacks }
+  const actions = { openPack, openCloud, startJob, refreshPreset, removeBrokenThemes, reorderPresets, detach, cloudDelete, openTacz, clearCache, clearLogs, addFromCloud, openDatabase, select, createPreset, rename, delete: remove, saveVersion, apply, applyWithThemes, bind, unbind, check, sync, syncAuto, publishAuto, syncAllAuto, publishAllAuto, publishNew, openUpload, publishPlan, repairManifest, diagnose, publish, login, logout, updateSettings, switchRole, prompt, confirm, toast: showToast, navigate, cancelJob, presetDetails: openPresetDetail, importGunpacks, manageThemes, saveThemes, upgradeGroup, downgradeGroup }
   const animations = snap.settings?.animations !== false
   const pageEl = page === 'home' ? <Home snap={snap} actions={actions} busy={busy} publishNotes={publishNotes} />
     : page === 'manage' ? <Manage snap={snap} actions={actions} busy={busy} tab={manageTab} onTab={setManageTab} publishNotes={publishNotes} setPublishNotes={setPublishNotes} />
@@ -1969,6 +2341,13 @@ export default function App() {
       <Cover state={cover} />
       <JobBar busy={busy} onCancel={cancelJob} />
       <Modal modal={modal} onClose={() => setModal(null)} />
+      {themeModal && <ThemeManager preset={themeModal.preset} data={themeModal.data}
+        loading={themeModal.loading} error={themeModal.error} busy={Boolean(busy)}
+        onClose={() => setThemeModal(null)} onSave={saveThemes}
+        onDowngrade={downgradeGroup} confirm={confirm} toast={showToast} />}
+      {applyPicker && <ThemePicker preset={applyPicker.preset} data={applyPicker.data}
+        busy={Boolean(busy)} onClose={() => setApplyPicker(null)}
+        onApply={(themes, full) => applyWithThemes(applyPicker.preset, themes, full)} />}
     </div>
   )
 }

@@ -17,6 +17,11 @@ from dataclasses import dataclass, field
 from typing import Any, Callable
 
 
+class BusyError(RuntimeError):
+    """已有任务在运行；不要排队，直接让用户等当前任务结束。"""
+    code = "BUSY"
+
+
 @dataclass
 class Job:
     id: str
@@ -141,6 +146,7 @@ class JobRunner:
         self.logger = logger
         self._jobs: dict[str, Job] = {}
         self._lock = threading.Lock()
+        self._active_job_id: str | None = None
         self._queue: queue.Queue = queue.Queue()
         self._worker = threading.Thread(
             target=self._run, name="pulses-web-jobs", daemon=True)
@@ -151,6 +157,10 @@ class JobRunner:
         job = Job(id="j_" + uuid.uuid4().hex[:10], title=title,
                   cancelable=bool(cancelable))
         with self._lock:
+            active = self._jobs.get(self._active_job_id or "")
+            if active is not None and active.status in ("queued", "running"):
+                raise BusyError(f"已有任务正在运行：{active.title}")
+            self._active_job_id = job.id
             self._jobs[job.id] = job
         self.bus.emit("job.queued", {"title": title}, job_id=job.id)
         self._queue.put((job, fn))
@@ -187,6 +197,8 @@ class JobRunner:
             if job.cancel_event.is_set():
                 with self._lock:
                     job.status = "cancelled"
+                    if self._active_job_id == job.id:
+                        self._active_job_id = None
                 self.bus.emit("job.cancelled", {}, job_id=job.id)
                 continue
             with self._lock:
@@ -218,6 +230,10 @@ class JobRunner:
                     "message": str(exc),
                     "code": getattr(exc, "code", "JOB_ERROR"),
                 }, job_id=job.id)
+            finally:
+                with self._lock:
+                    if self._active_job_id == job.id:
+                        self._active_job_id = None
 
 
 class JobContext:

@@ -145,6 +145,26 @@ def _norm_entry(entry: dict, *, require_digest: bool = False) -> dict:
     return out
 
 
+def _norm_theme_ref(value) -> dict | None:
+    """manifest 里的主题索引引用（可选）。"""
+    if value is None:
+        return None
+    if not isinstance(value, dict):
+        raise ManifestError("theme_index 不是对象")
+    path = check_path(value.get("path"))
+    digest = str(value.get("sha256") or "").strip().lower()
+    if not _HEX64.match(digest):
+        raise ManifestError("theme_index.sha256 格式不对")
+    return {
+        "path": path,
+        "sha256": digest,
+        "size": _as_int(value.get("size")),
+        "schema": _as_int(value.get("schema"), 1),
+        "revision": _as_int(value.get("revision")),
+        "themes": _as_int(value.get("themes")),
+    }
+
+
 def _strip_zip(path: str) -> str:
     lower = path.lower()
     if lower.endswith(".folder.zip"):
@@ -204,6 +224,9 @@ def normalize(data: dict, *, verify: bool = True) -> dict:
         "notes": str(data.get("notes") or ""),
         "files": sorted(entries, key=lambda e: e["path"].lower()),
     }
+    theme_ref = _norm_theme_ref(data.get("theme_index"))
+    if theme_ref is not None:
+        out["theme_index"] = theme_ref
     checksum = str(data.get("manifest_sha256") or "").strip().lower()
     if checksum:
         if not _HEX64.match(checksum):

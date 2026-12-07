@@ -133,7 +133,7 @@ def main() -> int:
     check(True, "身份框构建成功")
     _close_top_card(root)
     app.settings.role = "developer"
-    app.online.accounts.set("4654636", "secret", username="18651999816")
+    app.online.accounts.set("4654636", "secret", username="13800138000")
     # 侧边栏是折叠图标栏：账号行只在展开态可见，先展开再断言
     app._sidebar_expand("test")
     app._update_identity_ui()
@@ -141,7 +141,7 @@ def main() -> int:
     check(app.identity_badge.cget("text") == "开发者",
           f"身份徽标：{app.identity_badge.cget('text')}")
     check(app.identity_account.winfo_ismapped() == 1
-          and app.identity_account.cget("text") == "186****9816",
+          and app.identity_account.cget("text") == "138****8000",
           f"账号行显示打码手机号：{app.identity_account.cget('text')}")
     check("4654636" not in app.identity_badge.cget("text"),
           "会话 ID 不出现在徽标里")

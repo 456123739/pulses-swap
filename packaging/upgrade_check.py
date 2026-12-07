@@ -91,13 +91,13 @@ info = dict(app.online.account_info())
 check("username 已丢弃（旧格式）", info.get("username") == "", info)
 
 # 重新登录一次 → 账号行出现打码手机号
-app.online.accounts.set("4654636", "x", username="18651999816")
+app.online.accounts.set("4654636", "x", username="13800138000")
 app._update_identity_ui()
 app._sidebar_expand("upgrade_check")
 pump(350)
 check("重新登录后显示打码账号",
       app.identity_account.winfo_ismapped() == 1
-      and app.identity_account.cget("text") == "186****9816",
+      and app.identity_account.cget("text") == "138****8000",
       app.identity_account.cget("text"))
 
 # 切回玩家

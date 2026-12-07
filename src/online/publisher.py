@@ -19,7 +19,7 @@ import time
 from dataclasses import dataclass, field
 
 from . import diff, hashing, packing
-from .errors import CancelledError, OnlineError, SourceError
+from .errors import CancelledError, NetworkError, OnlineError, SourceError
 from .manifest import normalize
 from .provider_lanzou import (LEGACY_MANIFEST_NAMES, MANIFEST_NAMES,
                               MANIFEST_NAME, format_size, is_manifest_name)
@@ -107,6 +107,8 @@ class Publisher:
                 selection, version: str, notes: str = "", min_app: str = "",
                 previous_generation: int = 0, name: str = "",
                 previous_manifest: dict | None = None,
+                theme_index: dict | None = None,
+                preserve_theme: bool = False,
                 on_item=None, on_progress=None) -> PublishResult:
         """安全发布：只上传 → 换 manifest → 最后清理不再引用的旧文件。
 
@@ -136,6 +138,9 @@ class Publisher:
         total_bytes = sum(int(i.size or 0) for i in uploads)
         self._log(f"本次计划上传 {len(uploads)} 个、删除 {len(deletes)} 个，"
                   f"共 {format_size(total_bytes)}", "INFO")
+        self._log(
+            f"批量上传：{len(uploads)} 个文件，单会话提交，manifest 最后写入",
+            "INFO", verbose=True)
 
         # 云端还没有 manifest：先把初始 manifest（generation 0、空文件表）放上去，
         # 让“初始化”是一个真实存在的状态，而不是等最后一步才出现。
@@ -172,9 +177,9 @@ class Publisher:
                 if on_item is not None:
                     on_item(index, len(uploads), item.path, "start")
                 try:
-                    uploaded = self._upload_one(item, folder_id, pack_dir,
-                                                done_bytes, total_bytes,
-                                                on_progress)
+                    uploaded = self._upload_one_with_retry(
+                        item, folder_id, pack_dir, done_bytes, total_bytes,
+                        on_progress)
                     key = item.path.lower()
                     uploaded_names[key] = uploaded["name"]
                     packed[key] = uploaded["size"]
@@ -200,6 +205,10 @@ class Publisher:
                 done_bytes += int(item.size or 0)
                 if on_item is not None:
                     on_item(index, len(uploads), item.path, phase)
+                # 真实网盘对短时间连续上传敏感；给下一次请求留出间隔。
+                if index < len(uploads):
+                    self._check_cancel()
+                    time.sleep(0.35)
                 if on_progress is not None:
                     on_progress(done_bytes, total_bytes, item.path)
         except CancelledError:
@@ -214,6 +223,39 @@ class Publisher:
                       "WARNING")
             return result
 
+        theme_ref = None
+        if theme_index is None and preserve_theme:
+            theme_ref = ((previous_manifest or {}).get("theme_index") or None)
+        if theme_index:
+            self._check_cancel()
+            theme_name = str(theme_index.get("path") or "")
+            theme_data = theme_index.get("data") or b""
+            if not theme_name or not theme_data:
+                result.failed.append(("_pulses_themes", "主题索引内容为空"))
+                self._drop_uploads(uploaded_ids)
+                return result
+            theme_path = os.path.join(pack_dir, theme_name)
+            try:
+                with open(theme_path, "wb") as handle:
+                    handle.write(theme_data)
+                    handle.flush()
+                    os.fsync(handle.fileno())
+                self._log(f"上传主题包索引 {theme_name}…", "INFO")
+                info = self.account.upload(theme_path, folder_id)
+                uploaded_ids.append(info.get("id"))
+                returned = str(info.get("name") or "")
+                if returned.lower() != theme_name.lower():
+                    result.failed.append((theme_name, "主题索引被网盘改名"))
+                    self._drop_uploads(uploaded_ids)
+                    return result
+                theme_ref = dict(theme_index.get("ref") or {})
+                theme_ref["path"] = returned or theme_name
+            except (OnlineError, OSError) as exc:
+                result.failed.append((theme_name or "_pulses_themes", str(exc)))
+                self._drop_uploads(uploaded_ids)
+                self._log(f"主题索引上传失败，已停止发布：{exc}", "ERROR")
+                return result
+
         try:
             self._check_cancel()
         except CancelledError:
@@ -224,14 +266,17 @@ class Publisher:
             files = self._build_files(entries, plan, packed, uploaded_names,
                                       {i.path.lower() for i in deletes},
                                       uploaded_meta=uploaded_meta)
-            manifest = normalize({
+            manifest_data = {
                 "name": name or plan.cloud_name,
                 "version": result.version,
                 "generation": result.generation,
                 "min_app": min_app,
                 "notes": notes,
                 "files": files,
-            })
+            }
+            if theme_ref:
+                manifest_data["theme_index"] = theme_ref
+            manifest = normalize(manifest_data)
         except OnlineError as exc:
             result.failed.append((MANIFEST_NAME, str(exc)))
             self._drop_uploads(uploaded_ids)
@@ -250,7 +295,7 @@ class Publisher:
 
         # manifest 已提交：现在可以安全清理不再被引用的旧文件
         self._delete_stale(cloud_list, uploaded_ids, previous_manifest,
-                           files, deletes, result)
+                           files, deletes, result, theme_ref=theme_ref)
 
         self._log("获取分享链接…", "INFO", verbose=True)
         try:
@@ -300,7 +345,7 @@ class Publisher:
 
     def _delete_stale(self, cloud_list: list[dict], uploaded_ids,
                       previous_manifest, files: list[dict], deletes,
-                      result) -> None:
+                      result, theme_ref: dict | None = None) -> None:
         """manifest 提交后，删掉旧版本留下的文件（按 id 删，能清掉同名重复）。
 
         只动「旧 manifest 引用过的名字 / 本次删掉的名字 / 本次上传的原始名字」，
@@ -309,7 +354,12 @@ class Publisher:
         keep = {str(f.get("cloud") or f.get("path") or "").lower()
                 for f in files}
         keep.update(name.lower() for name in MANIFEST_NAMES)
+        if theme_ref and theme_ref.get("path"):
+            keep.add(str(theme_ref["path"]).lower())
         old_names = set()
+        previous_theme = (previous_manifest or {}).get("theme_index") or {}
+        if previous_theme.get("path"):
+            old_names.add(str(previous_theme["path"]).lower())
         for old in (previous_manifest or {}).get("files") or []:
             old_names.add(str(old.get("cloud") or old.get("path") or "").lower())
         for item in deletes:
@@ -336,6 +386,40 @@ class Publisher:
     # ------------------------------------------------------------------
     def _cloud_name_for(self, entry: dict, name: str) -> str:
         return cloud_name_for(entry, name)
+
+    def _upload_one_with_retry(self, item: diff.DiffItem, folder_id: int,
+                               pack_dir: str, base_done: int,
+                               total_bytes: int, on_progress) -> dict:
+        """单会话批量上传的一项：失败按指数退避重试，不重新登录。
+
+        蓝奏没有多文件请求入口（真实探测确认），所以“批量”体现在：
+        一次登录、一次目录解析、同一发布批次、只重试失败项。
+        """
+        last_error = None
+        for attempt in range(3):
+            self._check_cancel()
+            try:
+                return self._upload_one(item, folder_id, pack_dir,
+                                        base_done, total_bytes, on_progress)
+            except (CancelledError, KeyboardInterrupt):
+                raise
+            except (NetworkError, SourceError, OSError) as exc:
+                last_error = exc
+                text = str(exc)
+                retryable = isinstance(exc, NetworkError) or any(
+                    key in text for key in ("请刷新", "频繁", "稍后", "超时",
+                                            "timed out", "timeout"))
+                if attempt >= 2 or not retryable:
+                    raise
+                wait = 3.0 * (2 ** attempt)
+                self._log(
+                    f"批量上传遇到临时失败，{wait:.0f}s 后重试 "
+                    f"{item.path}（{attempt + 1}/2）：{exc}", "WARNING")
+                end = time.monotonic() + wait
+                while time.monotonic() < end:
+                    self._check_cancel()
+                    time.sleep(min(0.4, max(0.0, end - time.monotonic())))
+        raise last_error or SourceError("批量上传失败")
 
     def _upload_one(self, item: diff.DiffItem, folder_id: int, pack_dir: str,
                     base_done: int, total_bytes: int, on_progress) -> dict:

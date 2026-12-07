@@ -95,6 +95,15 @@ class Plan:
     local_version: str = ""
     offline: bool = False
     source_error: str = ""
+    # 主题包索引（独立于 files，不计入文件数）
+    theme_changed: bool = False
+    theme_removed: bool = False
+    theme_error: str = ""
+    theme_cloud: dict | None = None
+    theme_local_sha: str = ""
+    theme_cloud_sha: str = ""
+    theme_revision: int = 0
+    theme_names: list[str] = field(default_factory=list)
 
     # ---------- 统计 ----------
     def counts(self) -> dict[str, int]:
@@ -121,6 +130,10 @@ class Plan:
     @property
     def has_changes(self) -> bool:
         return any(i.action != SKIP for i in self.items)
+
+    @property
+    def has_theme_changes(self) -> bool:
+        return bool(self.theme_changed or self.theme_removed or self.theme_error)
 
     @property
     def is_clean(self) -> bool:

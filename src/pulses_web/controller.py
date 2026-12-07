@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import Any
 
 from pulses import config
+from pulses import themes as themes_mod
 from pulses.core import paths
 from pulses.managers import (
     AppSettings, PresetManager, RecentPacksManager, TaczWatcher,
@@ -41,6 +42,23 @@ except Exception:                       # 打包缺 online 时仍允许只读功
 #   changed     两边都有但内容不同
 #   same        一致
 #   blocked     无法自动处理
+def _pm_is_group(pm, name: str) -> bool:
+    """测试替身/旧 Manager 可能没有主题方法；默认按普通预设处理。"""
+    fn = getattr(pm, "is_group", None)
+    try:
+        return bool(fn(name)) if callable(fn) else False
+    except Exception:
+        return False
+
+
+def _pm_theme_state(pm, name: str) -> dict:
+    fn = getattr(pm, "theme_state_of", None)
+    try:
+        return fn(name) if callable(fn) else {}
+    except Exception:
+        return {}
+
+
 STATUS_CLOUD_ONLY = "cloud_only"
 STATUS_LOCAL_ONLY = "local_only"
 STATUS_CHANGED = "changed"
@@ -241,6 +259,21 @@ class AppController:
             if self.preset_manager:
                 for name, info in self.preset_manager.presets.items():
                     view = self._check_view(name)
+                    group = _pm_is_group(self.preset_manager, name)
+                    state = (_pm_theme_state(self.preset_manager, name)
+                             if group else {})
+                    theme_names = []
+                    outdated = False
+                    if group:
+                        try:
+                            details = self.preset_manager.theme_details(name)
+                            by_id = {item.get("id"): item.get("name")
+                                     for item in details.get("themes") or []}
+                            theme_names = [by_id.get(item, item)
+                                           for item in state.get("themes") or []]
+                            outdated = bool(details.get("outdated"))
+                        except Exception:
+                            theme_names = []
                     presets.append({
                         "name": name,
                         "version": info.get("version", ""),
@@ -253,7 +286,15 @@ class AppController:
                         "needs_update": view["needs_update"],
                         "checked_at": view["checked_at"],
                         "check_summary": view["summary"],
+                        "theme_changed": view.get("theme_changed", False),
+                        "theme_removed": view.get("theme_removed", False),
                         "last_op": self._last_ops.get(name),
+                        "group": group,
+                        "theme_count": int(info.get("theme_count") or 0),
+                        "theme_error": str(info.get("theme_error") or ""),
+                        "applied_mode": state.get("mode", ""),
+                        "applied_themes": theme_names,
+                        "themes_outdated": outdated,
                     })
             gunpacks_view = self._gunpacks_with_status()
             account = self.online.account_info() if self.online else {}
@@ -403,6 +444,9 @@ class AppController:
             "by_name": by_name,
             "cloud_rows": cloud_rows,
             "summary": summary or (plan.summary() if plan is not None else ""),
+            "theme_changed": bool(getattr(plan, "theme_changed", False)),
+            "theme_removed": bool(getattr(plan, "theme_removed", False)),
+            "theme_names": list(getattr(plan, "theme_names", []) or []),
         }
         self._save_online_state()
 
@@ -411,7 +455,9 @@ class AppController:
         check = self._checks.get(name) or {}
         if not check or check.get("role") != self.role:
             return {"pending": 0, "extra": 0, "needs_update": False,
-                    "checked_at": 0, "summary": ""}
+                    "checked_at": 0, "summary": "",
+                    "theme_changed": False, "theme_removed": False,
+                    "theme_names": []}
         counts = check.get("status_counts") or {}
         if self.role == "developer":
             pending = (counts.get(STATUS_LOCAL_ONLY, 0)
@@ -421,10 +467,16 @@ class AppController:
             pending = (counts.get(STATUS_CLOUD_ONLY, 0)
                        + counts.get(STATUS_CHANGED, 0))
             extra = counts.get(STATUS_LOCAL_ONLY, 0)
+        theme_changed = bool(check.get("theme_changed"))
+        theme_removed = bool(check.get("theme_removed"))
         return {"pending": pending, "extra": extra,
-                "needs_update": bool(pending or extra),
+                "needs_update": bool(pending or extra
+                                     or theme_changed or theme_removed),
                 "checked_at": int(check.get("at") or 0),
-                "summary": str(check.get("summary") or "")}
+                "summary": str(check.get("summary") or ""),
+                "theme_changed": theme_changed,
+                "theme_removed": theme_removed,
+                "theme_names": list(check.get("theme_names") or [])}
 
     def _gunpacks_with_status(self) -> list[dict]:
         rows = self.gunpacks()
@@ -435,6 +487,17 @@ class AppController:
         for row in rows:
             row["status"] = (by_name.get(row.get("name"))
                              or by_name.get(row.get("path")) or "")
+        if self.preset_manager and self.selected and _pm_is_group(self.preset_manager, self.selected):
+            try:
+                details = self.preset_manager.theme_details(self.selected)
+                membership = {item["name"]: item
+                              for item in details.get("gunpacks") or []}
+                for row in rows:
+                    item = membership.get(row.get("name")) or {}
+                    row["themes"] = list(item.get("themes") or [])
+                    row["assigned"] = bool(item.get("assigned"))
+            except Exception:
+                pass
         # 检查结果里“云端有、本地没有”的条目也要出现在枪包列表，
         # 否则玩家只能看到缺失计数，看不到具体缺失了哪些枪包。
         for extra in check.get("cloud_rows") or []:
@@ -534,6 +597,19 @@ class AppController:
         return self.state()
 
     @_locked
+    def refresh_preset(self, name: str):
+        """重新扫描预设目录/tacz，刷新枪包列表（界面「刷新」按钮）。"""
+        pm = self.preset_manager
+        if not pm or name not in pm.presets:
+            raise ValueError("预设不存在")
+        info = pm.presets[name]
+        pm.update_preset_index(name, from_tacz=bool(info.get("applied")))
+        pm.reload_preset(name)
+        self._checks.pop(name, None)
+        self._rev += 1
+        return self.state()
+
+    @_locked
     def preset_details(self, name: str):
         pm = self.preset_manager
         if not pm or name not in pm.presets:
@@ -542,12 +618,22 @@ class AppController:
         source = self.online.source_of(name) if self.online else {}
         lanzou = source.get("lanzou") or {}
         history = list(source.get("history") or [])
+        group = _pm_is_group(self.preset_manager, name)
+        themes_payload = {}
+        if group:
+            try:
+                themes_payload = self.preset_manager.theme_details(name)
+            except Exception as exc:            # noqa: BLE001
+                themes_payload = {"group": True, "error": str(exc),
+                                  "themes": [], "stats": {}}
         return {
             "name": name,
             "version": info.get("version", ""),
             "applied": bool(info.get("applied")),
             "count": len(info.get("gunpacks") or {}),
             "gunpacks": [str(k) for k in (info.get("gunpacks") or {})],
+            "group": group,
+            "themes": themes_payload,
             "cloud": {
                 "url": lanzou.get("url", ""),
                 "password": lanzou.get("password", ""),
@@ -726,7 +812,66 @@ class AppController:
         return self._refresh_after_mutation()
 
     @_locked
-    def apply_preset(self, name: str, ctx=None):
+    def upgrade_group(self, name: str):
+        pm = self.preset_manager
+        if not pm:
+            raise ValueError("请先加载整合包")
+        details = pm.upgrade_group(name)
+        self._rev += 1
+        return {"group": details, "state": self.state()}
+
+    @_locked
+    def downgrade_group(self, name: str):
+        pm = self.preset_manager
+        if not pm:
+            raise ValueError("请先加载整合包")
+        details = pm.downgrade_group(name)
+        self._rev += 1
+        return {"group": details, "state": self.state()}
+
+    def theme_details(self, name: str):
+        pm = self.preset_manager
+        if not pm:
+            raise ValueError("请先加载整合包")
+        return pm.theme_details(name)
+
+    @_locked
+    def save_themes(self, name: str, themes: list[dict]):
+        pm = self.preset_manager
+        if not pm:
+            raise ValueError("请先加载整合包")
+        details = pm.save_themes(name, themes or [])
+        self._rev += 1
+        return {"group": details, "state": self.state()}
+
+    def _reapply_preset(self, name: str, ctx=None):
+        """按上次的主题选择恢复；没有选择或选择失效时完整加载。"""
+        pm = self.preset_manager
+        if not pm:
+            return self.apply_preset(name, ctx)
+        if _pm_is_group(pm, name):
+            state = _pm_theme_state(pm, name)
+            if state.get("mode") == "themes" and state.get("themes"):
+                try:
+                    pm.theme_index(name)
+                except Exception as exc:            # noqa: BLE001
+                    self.add_log(
+                        f"原主题选择已失效，改为完整加载「{name}」：{exc}",
+                        "WARNING")
+                else:
+                    try:
+                        return self.apply_preset(
+                            name, ctx, themes=list(state["themes"]))
+                    except TypeError:
+                        # 测试替身/旧签名只接受 (name, ctx)
+                        return self.apply_preset(name, ctx)
+        try:
+            return self.apply_preset(name, ctx, full=True)
+        except TypeError:
+            return self.apply_preset(name, ctx)
+
+    @_locked
+    def apply_preset(self, name: str, ctx=None, themes=None, full: bool = False):
         pm = self.preset_manager
         if not pm:
             raise ValueError("请先加载整合包")
@@ -743,6 +888,20 @@ class AppController:
         if not info.get("gunpacks"):
             raise ValueError("这个预设还没有枪包：先点「导入枪包」再加枪包，替换会把 tacz 清空")
 
+        selection = None
+        theme_ids: list[str] = []
+        if _pm_is_group(pm, name) and not full and themes is not None:
+            data = pm.theme_index(name)
+            if data is None:
+                raise ValueError("主题包索引不存在，请重新同步或改回普通预设")
+            theme_ids = [str(item) for item in themes]
+            if not theme_ids:
+                raise ValueError("请至少选择一个主题包")
+            names = themes_mod.union_gunpacks(data, theme_ids)
+            if not names:
+                raise ValueError("所选主题包没有包含任何枪包")
+            selection = set(names)
+
         def progress(current, total, message=""):
             if ctx is not None:
                 pct = (current / total * 100.0) if total else None
@@ -751,7 +910,8 @@ class AppController:
 
         self._stop_watcher()
         try:
-            ok = pm.apply_preset(name, progress)
+            ok = pm.apply_preset(name, progress, selection=selection,
+                                 theme_ids=theme_ids, full=bool(full))
         finally:
             self._start_watcher()
         if not ok:
@@ -1036,10 +1196,15 @@ class AppController:
         # 已应用的预设，枪包实际在 tacz；检查/比对必须扫内容目录，
         # 否则会把“本地有 0 个枪包”误报成云端文件全部缺失。
         root = info["path"]
+        roots = ()
         if info.get("applied") and self.tacz_path:
             root = str(self.tacz_path)
+            # 预设组部分加载：未选枪包仍在父预设目录，检查时两个根都要扫。
+            if _pm_is_group(self.preset_manager, name):
+                roots = (info["path"],)
         return PresetRef(name=name, path=info["path"],
-                         root=root, applied=bool(info.get("applied")))
+                         root=root, applied=bool(info.get("applied")),
+                         roots=roots)
 
     @_locked
     def auto_check(self, ctx=None):
@@ -1117,6 +1282,9 @@ class AppController:
             "offline": plan.offline,
             "at": int(time.time()),
             "role": self.role,
+            "theme_changed": bool(getattr(plan, "theme_changed", False)),
+            "theme_removed": bool(getattr(plan, "theme_removed", False)),
+            "theme_names": list(getattr(plan, "theme_names", []) or []),
         }
         self._rev += 1
         return {"plan": summary, "state": self.state()}
@@ -1156,6 +1324,12 @@ class AppController:
     @_locked
     def sync(self, name: str, selection=None, ctx=None):
         online = self._require_online()
+        info = (self.preset_manager.presets.get(name)
+                if self.preset_manager else {}) or {}
+        if _pm_is_group(self.preset_manager, name) and info.get("applied"):
+            raise ValueError(
+                "预设组已经应用：请用「一键更新」自动收回并按原主题选择恢复；"
+                "高级同步请先在详情里点「收回」")
         plan = self._plan_for(name)
         if plan is None:
             raise ValueError("当前差异计划不属于这个预设，请重新检查")
@@ -1337,7 +1511,7 @@ class AppController:
                 self.add_log(f"一键更新：{message}", "SUCCESS", verbose=False)
                 self._record_op(name, True, "sync", message)
                 if detached:
-                    restored = self.apply_preset(name, ctx)
+                    restored = self._reapply_preset(name, ctx)
                     return {"result": None, "state": restored["state"],
                             "changed": 0, "message": message}
                 return {"result": None, "state": self.state(),
@@ -1345,7 +1519,7 @@ class AppController:
             out = self.sync(name, selection, ctx)
             applied = False
             if was_applied:
-                applied_out = self.apply_preset(name, ctx)
+                applied_out = self._reapply_preset(name, ctx)
                 out["state"] = applied_out["state"]
                 applied = True
             out["applied"] = applied
@@ -1367,7 +1541,7 @@ class AppController:
             if detached:
                 # 中途失败也要把 tacz 恢复成可用状态（可能包含已下载的部分）
                 try:
-                    self.apply_preset(name, ctx)
+                    self._reapply_preset(name, ctx)
                 except Exception as restore_exc:
                     self.add_log(f"更新失败后恢复 tacz 也失败：{restore_exc}",
                                  "ERROR")
@@ -1407,10 +1581,12 @@ class AppController:
             # 安全默认：只上传新增/变更，不自动删除云端多余文件。
             selection = [i.path for i in plan.items if i.action == diff.UPLOAD]
             extras = [i for i in plan.items if i.action == diff.DELETE_CLOUD]
+            theme_changes = bool(getattr(plan, "theme_changed", False)
+                                 or getattr(plan, "theme_removed", False))
             if extras:
                 self.add_log(f"一键发布：云端多余 {len(extras)} 项已保留",
                              "INFO")
-            if not selection:
+            if not selection and not theme_changes:
                 blocked = [i for i in plan.items if i.action == diff.BLOCKED]
                 if blocked:
                     raise ValueError(f"发布未完成：{len(blocked)} 个文件受限，无法自动上传")
@@ -1419,7 +1595,7 @@ class AppController:
                 self.add_log(f"一键发布：{message}", "SUCCESS", verbose=False)
                 self._record_op(name, True, "publish", message)
                 if detached:
-                    restored = self.apply_preset(name, ctx)
+                    restored = self._reapply_preset(name, ctx)
                     return {"result": None, "state": restored["state"],
                             "changed": 0, "message": message}
                 return {"result": None, "state": self.state(),
@@ -1429,18 +1605,22 @@ class AppController:
                 if self.preset_manager and name in self.preset_manager.presets
                 else "")
             version = str(version or "").strip() or self._next_version(base_version)
+            default_notes = (f"一键发布 · 上传 {len(selection)} 项"
+                             if selection else "主题包配置更新")
             out = self.publish(name, version,
-                               str(notes or "").strip()
-                               or f"一键发布 · 上传 {len(selection)} 项",
+                               str(notes or "").strip() or default_notes,
                                "", selection, ctx)
             result = out.get("result")
             if isinstance(result, dict) and not result.get("ok", True):
                 raise RuntimeError("发布未完成，请查看日志")
             if was_applied:
-                applied_out = self.apply_preset(name, ctx)
+                applied_out = self._reapply_preset(name, ctx)
                 out["state"] = applied_out["state"]
-            out["changed"] = len(selection)
-            out["message"] = f"发布完成 · {version} · {len(selection)} 项"
+            out["changed"] = len(selection) + (1 if theme_changes else 0)
+            if selection:
+                out["message"] = f"发布完成 · {version} · {len(selection)} 项"
+            else:
+                out["message"] = f"发布完成 · {version} · 主题包已更新"
             self._record_op(name, True, "publish", out["message"])
             out["state"] = self.state()
             return out
@@ -1448,7 +1628,7 @@ class AppController:
             self._record_op(name, False, "publish", str(exc))
             if detached:
                 try:
-                    self.apply_preset(name, ctx)
+                    self._reapply_preset(name, ctx)
                 except Exception as restore_exc:
                     self.add_log(f"发布失败后恢复 tacz 也失败：{restore_exc}",
                                  "ERROR")
@@ -1570,7 +1750,9 @@ class AppController:
                          if i.action not in ("skip", "blocked")]
         else:
             selection = [p for p in selection if p in planned]
-            if not selection:
+            theme_changes = bool(getattr(plan, "theme_changed", False)
+                                 or getattr(plan, "theme_removed", False))
+            if not selection and not theme_changes:
                 raise ValueError("请至少勾选一项属于当前计划的文件；空选择不会发布")
         self._clear_current_plans()
         self._checks.pop(name, None)

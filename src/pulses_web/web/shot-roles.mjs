@@ -2,7 +2,7 @@ import { chromium } from 'playwright'
 import fs from 'node:fs'
 
 const base = {
-  revision: 9, version: '3.3.20', role: 'player',
+  revision: 9, version: '3.4.0', role: 'player',
   pack: {
     path: 'D:\\Games\\Minecraft\\PCL\\.minecraft\\versions\\1.20.1-Fabric',
     name: '1.20.1-Fabric',
@@ -37,7 +37,7 @@ const base = {
     available: true,
     bound: ['轻量生存', '默认枪包'],
     bound_count: 2,
-    account: { label: '186****9816', username: '18651999816', saved: true },
+    account: { label: '138****8000', username: '13800138000', saved: true },
     binding: {
       url: 'https://wwb.lanzouq.com/b01pulses', password: 'pulse',
       cloud_path: 'PulsesSwap/轻量生存', last_version: 'v1.0.4', history: [],
