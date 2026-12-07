@@ -1,6 +1,6 @@
 {
   "synthetic": false,
-  "cloudPath": "/PulsesSwap/_pulses_ui_test_20261207153214",
+  "cloudPath": "/PulsesSwap/_pulses_ui_test_20261207231333",
   "steps": [
     {
       "operation": "real login",
@@ -9,16 +9,15 @@
     {
       "operation": "real batch publish",
       "files": 3,
-      "elapsed_ms": 6984,
+      "elapsed_ms": 13105,
       "bound": true
     }
   ],
   "ok": true,
   "cleanup": {
     "ok": true,
-    "deleted_files": 4,
-    "folder": "_pulses_ui_test_20261207153214",
-    "note": "首次脚本的作用域 bug 导致自动清理未执行；已修复脚本并手工删除仅含本次 3 个测试文件与 manifest 的临时目录。"
+    "deleted": 4,
+    "folder": "_pulses_ui_test_20261207231333"
   },
   "pageErrors": []
 }

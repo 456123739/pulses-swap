@@ -25,7 +25,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / 'src'), str(ROOT / 'tests')]
 from mock_lanzou_account import MockLanzouAccount
 from online.service import OnlineService
-from online.provider_lanzou import MANIFEST_NAME
+from online.provider_lanzou import MANIFEST_NAME, is_manifest_name
 from online.paths import cloud_manifest_path
 from pulses.core import paths
 from pulses_web.api import Api
@@ -96,7 +96,8 @@ class Harness:
         # Read-only observation; real-account mode never exposes remote storage.
         files = self.mock.state.files if self.mock is not None else {}
         manifests = [json.loads(f['data']) for f in files.values()
-                     if f['name'] == MANIFEST_NAME]
+                     if is_manifest_name(f['name'])]
+        manifests.sort(key=lambda data: int(data.get("generation") or 0), reverse=True)
         cache = cloud_manifest_path(self.ctrl.db_path, self.ctrl.selected or '')
         cached = json.loads(cache.read_text()) if cache.is_file() else None
         tacz = []

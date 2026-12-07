@@ -108,6 +108,51 @@ class ThemePublishTest(unittest.TestCase):
                             gunpacks={"alpha.zip": {}, "beta.zip": {}})
         self.assertEqual(local["themes"][0]["name"], "现代")
 
+    def test_player_theme_only_update_and_delete(self):
+        _, first = self._publish("v1.0.0")
+        player_db = Path(self.temp.name) / "player_db3"
+        player_root = Path(self.temp.name) / "player3" / "预设"
+        player_root.mkdir(parents=True)
+        player = OnlineService(player_db, app_version="3.4.0",
+                               account_base=self.account.base)
+        player.bind("预设", first.share_url, first.share_password)
+        ref = PresetRef("预设", str(player_root), str(player_root))
+        plan = player.check(ref)
+        selection = [item.path for item in plan.items
+                     if item.action in (diff.DOWNLOAD, diff.REPAIR)]
+        self.assertTrue(player.sync(ref, plan, selection).ok)
+
+        # 只改主题说明：玩家检查应只看到主题变化，且没有枪包可下载。
+        data = themes.load(self.dev_root / themes.FILENAME, preset="预设",
+                           gunpacks={"alpha.zip": {}, "beta.zip": {}})
+        data["themes"][0]["description"] = "只改说明"
+        themes.save(self.dev_root / themes.FILENAME, data, preset="预设",
+                    gunpacks={"alpha.zip": {}, "beta.zip": {}})
+        plan = self.dev.publish_plan(self.ref)
+        result = self.dev.publish(self.ref, plan, [], version="v1.0.1")
+        self.assertTrue(result.ok, result.failed)
+        plan = player.check(ref)
+        self.assertTrue(plan.theme_changed)
+        self.assertFalse(plan.has_changes)
+        out = player.sync(ref, plan, [])
+        self.assertTrue(out.ok, out.failed)
+        self.assertTrue(out.theme_installed)
+        again = player.check(ref)
+        self.assertFalse(again.theme_changed, "相同主题不应每次判更新")
+
+        # 开发者删掉主题索引：玩家同步空选择也必须移除本地索引。
+        (self.dev_root / themes.FILENAME).unlink()
+        plan = self.dev.publish_plan(self.ref)
+        self.assertTrue(plan.theme_removed)
+        result = self.dev.publish(self.ref, plan, [], version="v1.0.2")
+        self.assertTrue(result.ok, result.failed)
+        plan = player.check(ref)
+        self.assertTrue(plan.theme_removed)
+        out = player.sync(ref, plan, [])
+        self.assertTrue(out.ok, out.failed)
+        self.assertTrue(out.theme_removed)
+        self.assertFalse((player_root / themes.FILENAME).exists())
+
     def test_bad_theme_checksum_blocks_player(self):
         _, result = self._publish("v1.0.0")
         folder = self.account.folder_id("预设", self.account.folder_id("PulsesSwap"))

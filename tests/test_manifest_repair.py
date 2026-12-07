@@ -13,7 +13,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from mock_lanzou_account import MockLanzouAccount
 from online import diff, manifest as manifest_mod
 from online.errors import SourceError
-from online.provider_lanzou import MANIFEST_NAME, is_manifest_name
+from online.provider_lanzou import MANIFEST_NAME, is_manifest_name, is_manifest_name
 from online.repair import build_plan, normalize_cloud_name
 from online.service import OnlineService, PresetRef
 
@@ -144,7 +144,7 @@ class RepairIntegrationTest(unittest.TestCase):
     def _corrupt(self):
         folder = self._folder()
         for info in self.server.state.files.values():
-            if info["folder"] == folder and info["name"] == MANIFEST_NAME:
+            if info["folder"] == folder and is_manifest_name(info["name"]):
                 info["data"] = b"{broken manifest"
 
     def test_repair_uploads_only_manifest_and_restores_check(self):
@@ -161,8 +161,9 @@ class RepairIntegrationTest(unittest.TestCase):
         out = self.service.repair_manifest(self.ref)
         self.assertTrue(out["ok"])
         after = set(self.server.files_in(self._folder()))
-        self.assertEqual(after, before)
-        self.assertIn(MANIFEST_NAME, after)
+        self.assertEqual({name for name in after if not is_manifest_name(name)},
+                         {name for name in before if not is_manifest_name(name)})
+        self.assertEqual(len([name for name in after if is_manifest_name(name)]), 1)
         new_uploads = self.server.state.uploads[uploads_before:]
         self.assertTrue(all("manifest" in name for name in new_uploads),
                         new_uploads)

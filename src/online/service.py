@@ -682,7 +682,10 @@ class OnlineService:
                         local_theme: dict | None, cloud_theme: dict | None,
                         error: str = "") -> None:
         cloud_ref = cloud.get("theme_index") or {}
-        local_sha = str((local_theme or {}).get("index_sha256") or "")
+        # manifest 引用的是实际 JSON 文件字节摘要，不是内部规范化摘要；
+        # 两种摘要混用会让相同主题每次都被判成有更新。
+        local_sha = (themes_mod.file_sha256(local_theme)
+                     if local_theme else "")
         cloud_sha = str(cloud_ref.get("sha256") or "")
         plan.theme_local_sha = local_sha
         plan.theme_cloud_sha = cloud_sha
@@ -836,26 +839,32 @@ class OnlineService:
                             app_version=self.app_version,
                             max_file_size=max_file_size)
         cloud_theme = None
-        theme_error = ""
+        cloud_theme_error = ""
+        local_theme_error = ""
         try:
             cloud_theme = self._fetch_theme_index(share, cloud)
         except Exception as exc:                    # noqa: BLE001
-            theme_error = str(exc)
+            cloud_theme_error = str(exc)
             self._log(f"主题包索引读取失败：{exc}", "ERROR")
         local_theme = None
         try:
             local_theme = self._local_theme(ref, local)
         except Exception as exc:                    # noqa: BLE001
-            theme_error = theme_error or str(exc)
+            local_theme_error = str(exc)
             self._log(f"本地主题包索引不可用：{exc}", "WARNING")
+        theme_error = cloud_theme_error
         self._set_plan_theme(plan, cloud, local_theme, cloud_theme, theme_error)
+        plan.theme_local_error = local_theme_error
+        if local_theme_error and not (cloud.get("theme_index") or {}):
+            # 本地索引坏了、云端是普通预设：同步时应移除坏索引。
+            plan.theme_removed = True
         self._log_fields("theme.compare", preset=ref.name,
                          local=bool(local_theme), cloud=bool(cloud_theme),
                          changed=plan.theme_changed, removed=plan.theme_removed,
                          error=theme_error[:120] if theme_error else "-",
                          themes=len(plan.theme_names))
-        if theme_error and role == "player":
-            plan.blocked.append(f"主题包索引不可用：{theme_error}")
+        if cloud_theme_error and role == "player":
+            plan.blocked.append(f"主题包索引不可用：{cloud_theme_error}")
         counts = plan.counts()
         if not local:
             self._log(f"本地扫描到 0 项：{ref.root}（检查预设是否已应用，文件可能还在 tacz）",
@@ -913,8 +922,11 @@ class OnlineService:
                     or fresh._local_snapshot != plan._local_snapshot):
                 raise SourceError("本地或云端内容在检查后发生变化，请重新检查再同步")
         items = plan.selected_items(selection)
-        if not items:
+        theme_only = bool(plan.theme_changed or plan.theme_removed)
+        if not items and not theme_only:
             raise SourceError("没有可执行的同步项，请重新检查并选择文件")
+        # 主题索引是独立于枪包的同步项。枪包无差异时也必须安装/移除索引，
+        # 并推进对应云端版本；不能要求用户额外改一个枪包才能收到配置。
         downloads = [i for i in items if i.action in (diff.DOWNLOAD, diff.REPAIR)]
         removals = [i for i in items
                     if i.action in (diff.DELETE_LOCAL, diff.ASK_DELETE_LOCAL)]
@@ -925,6 +937,8 @@ class OnlineService:
                          cloud_version=plan.cloud_version,
                          generation=plan.cloud_generation,
                          downloads=len(downloads), removals=len(removals),
+                         theme_changed=plan.theme_changed,
+                         theme_removed=plan.theme_removed,
                          counts=plan.counts())
 
         staging = paths.staging_dir(self.db_path, ref.name)
@@ -1845,7 +1859,7 @@ class OnlineService:
         # 开发者发布时，云端索引内容不必先下载；只按 manifest 引用比较 sha。
         cloud_ref = cloud.get("theme_index") or {}
         plan.theme_changed = bool(local_theme) and (
-            str((local_theme or {}).get("index_sha256") or "")
+            themes_mod.file_sha256(local_theme)
             != str(cloud_ref.get("sha256") or ""))
         plan.theme_removed = bool((not local_theme) and cloud_ref)
         plan.theme_names = [str(item.get("name") or "")
@@ -1879,8 +1893,10 @@ class OnlineService:
         if plan.theme_error:
             raise SourceError(f"主题包索引不可用，已停止发布：{plan.theme_error}")
         local_theme = self._local_theme(ref, entries)
+        if bool(local_theme) != bool(plan.theme_local_sha):
+            raise SourceError("主题包索引在检查后发生变化，请重新生成发布计划")
         if local_theme is not None and plan.theme_local_sha and (
-                str(local_theme.get("index_sha256") or "") != plan.theme_local_sha):
+                themes_mod.file_sha256(local_theme) != plan.theme_local_sha):
             raise SourceError("主题包索引在检查后发生变化，请重新生成发布计划")
         theme_payload = None
         preserve_theme = False

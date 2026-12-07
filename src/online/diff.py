@@ -99,6 +99,7 @@ class Plan:
     theme_changed: bool = False
     theme_removed: bool = False
     theme_error: str = ""
+    theme_local_error: str = ""
     theme_cloud: dict | None = None
     theme_local_sha: str = ""
     theme_cloud_sha: str = ""

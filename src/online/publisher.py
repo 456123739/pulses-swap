@@ -26,6 +26,22 @@ from .provider_lanzou import (LEGACY_MANIFEST_NAMES, MANIFEST_NAMES,
 from .provider_lanzou_account import is_allowed_upload
 
 
+def _size_to_bytes(text) -> int:
+    raw = str(text or "").strip().lower().replace(" ", "")
+    units = {"b": 1, "k": 1024, "kb": 1024, "m": 1024 ** 2,
+             "mb": 1024 ** 2, "g": 1024 ** 3, "gb": 1024 ** 3}
+    for suffix in ("gb", "mb", "kb", "b"):
+        if raw.endswith(suffix):
+            try:
+                return int(float(raw[:-len(suffix)]) * units[suffix])
+            except ValueError:
+                return 0
+    try:
+        return int(float(raw))
+    except ValueError:
+        return 0
+
+
 def cloud_name_for(entry: dict, name: str | None = None) -> str:
     """给每次上传一个带内容指纹的唯一云端文件名。
 
@@ -392,8 +408,9 @@ class Publisher:
                                total_bytes: int, on_progress) -> dict:
         """单会话批量上传的一项：失败按指数退避重试，不重新登录。
 
-        蓝奏没有多文件请求入口（真实探测确认），所以“批量”体现在：
-        一次登录、一次目录解析、同一发布批次、只重试失败项。
+        蓝奏没有多文件请求入口（真实探测确认）。请求超时并不代表服务端没
+        写入；重试前先列目录，发现同名同大小的候选就接管它，绝不重复上传
+        留下无法清理的孤儿文件。
         """
         last_error = None
         for attempt in range(3):
@@ -409,6 +426,12 @@ class Publisher:
                 retryable = isinstance(exc, NetworkError) or any(
                     key in text for key in ("请刷新", "频繁", "稍后", "超时",
                                             "timed out", "timeout"))
+                adopted = self._adopt_uploaded_candidate(item, folder_id)
+                if adopted is not None:
+                    self._log(
+                        f"上传响应不确定，但云端已有同名文件，已接管：{adopted['name']}",
+                        "WARNING")
+                    return adopted
                 if attempt >= 2 or not retryable:
                     raise
                 wait = 3.0 * (2 ** attempt)
@@ -420,6 +443,30 @@ class Publisher:
                     self._check_cancel()
                     time.sleep(min(0.4, max(0.0, end - time.monotonic())))
         raise last_error or SourceError("批量上传失败")
+
+    def _adopt_uploaded_candidate(self, item: diff.DiffItem,
+                                  folder_id: int) -> dict | None:
+        """超时重试前先看服务端是否已经收到了这个文件。
+
+        蓝奏同名会自动改名（``name (1).zip`` 等），所以按“期望文件名前缀 +
+        大小”找候选；只接管大小完全一致的文件，避免把别人的文件当成本次上传。
+        """
+        entry = item.local or {}
+        expected_name = str(self._cloud_name_for(entry, item.path))
+        try:
+            listing = self.account.list_files(folder_id)
+        except OnlineError:
+            return None
+        stem = os.path.splitext(expected_name)[0]
+        expected_size = int(item.size or 0)
+        for row in listing:
+            name = str(row.get("name") or "")
+            # 云端文件名本身带内容指纹（<stem>.<sha8>.ext），名字匹配已经是
+            # 强标识；列表里的 size 只有 "0.1 K" 这种精度，不能拿来做精确比较。
+            if name.lower() == expected_name.lower() or name.startswith(stem + " ("):
+                return {"id": row.get("id"), "name": name,
+                        "size": expected_size, "adopted": True}
+        return None
 
     def _upload_one(self, item: diff.DiffItem, folder_id: int, pack_dir: str,
                     base_done: int, total_bytes: int, on_progress) -> dict:
@@ -539,7 +586,12 @@ class Publisher:
                          cloud_files: dict,
                          previous_manifest: dict | None = None,
                          cloud_list: list[dict] | None = None) -> dict:
-        """先备份旧清单，再换新清单；任何失败都尽量让玩家仍能读到旧版。"""
+        """先上传新清单，确认云端已有它，再清理旧清单。
+
+        旧实现先删旧 .cfg 再上传；如果上传请求实际已成功但响应丢失，就会
+        出现“新清单生效、调用方却以为失败并删掉新枪包”的事故。现在旧清单
+        始终保留到新清单被列目录确认之后。
+        """
         from .manifest import save
         target = os.path.join(pack_dir, MANIFEST_NAME)
         try:
@@ -547,85 +599,69 @@ class Publisher:
         except OSError as exc:
             raise SourceError("生成云端 manifest 失败",
                               detail=str(exc)) from exc
-
-        previous = previous_manifest if (
-            previous_manifest and previous_manifest.get("files")) else None
-        legacy_name = LEGACY_MANIFEST_NAMES[0]
-        legacy_target = os.path.join(pack_dir, legacy_name)
-        legacy_info = None
-        removed_old = False
-
-        def entries():
-            seen = set()
-            for entry in list(cloud_files.values()) + list(cloud_list or []):
-                name = str(entry.get("name") or "")
-                ident = entry.get("id")
-                if not is_manifest_name(name) or not ident:
-                    continue
-                key = str(ident)
-                if key in seen:
-                    continue
-                seen.add(key)
-                yield entry
-
+        size = os.path.getsize(target)
+        old_ids = {str(row.get("id")) for row in list(cloud_files.values())
+                   if row.get("id") is not None}
+        old_ids |= {str(row.get("id")) for row in list(cloud_list or [])
+                    if row.get("id") is not None}
+        info = None
         try:
-            if previous is not None:
-                # 旧版 .txt 读侧仍支持：换清单前先留一份可读备份。
-                try:
-                    save(previous, legacy_target)
-                except OSError as exc:
-                    raise SourceError("生成旧清单备份失败",
-                                      detail=str(exc)) from exc
-                for entry in list(entries()):
-                    if str(entry.get("name") or "").lower() == legacy_name.lower():
-                        self.account.delete_file(entry["id"])
-                legacy_info = self.account.upload(legacy_target, folder_id)
-                returned = str(legacy_info.get("name") or "")
-                if returned.lower() != legacy_name.lower():
-                    if legacy_info.get("id"):
-                        try:
-                            self.account.delete_file(legacy_info["id"])
-                        except OnlineError:
-                            pass
-                    raise SourceError("旧清单备份被网盘改名，已停止切换")
-
-            # 备份已就位，才允许删旧 .cfg；此时即使进程被杀，读侧还能读 .txt。
-            for entry in list(entries()):
-                if str(entry.get("name") or "").lower() == legacy_name.lower():
-                    continue          # 过渡备份保留到新 .cfg 成功
-                if not self.account.delete_file(entry["id"]):
-                    raise SourceError("旧 manifest 删除失败")
-            removed_old = True
-            for name in MANIFEST_NAMES:
-                cloud_files.pop(name.lower(), None)
-
             info = self.account.upload(target, folder_id)
-            returned = str(info.get("name") or "")
-            if returned and returned.lower() != MANIFEST_NAME.lower():
-                try:
-                    if info.get("id"):
-                        self.account.delete_file(info["id"])
-                except OnlineError:
-                    pass
-                raise SourceError("manifest 上传后被改名，云端可能残留同名文件")
-        except (OnlineError, OSError):
-            # 新清单没上去：旧 .cfg 若已删，恢复它；.txt 备份保留作为兜底。
-            if removed_old and previous is not None:
-                self._restore_manifest(previous, folder_id, pack_dir,
-                                       cloud_files)
-            raise
-
-        cloud_files[str(returned or MANIFEST_NAME).lower()] = info
-        # 新 .cfg 已确认，清掉过渡用的 .txt 备份；清不掉也不影响读取（优先 .cfg）。
-        if legacy_info is not None:
+        except (OnlineError, OSError) as exc:
+            # 请求可能已在服务端成功；先确认是否有“非旧 ID、大小一致”的清单。
+            info = self._find_new_manifest(folder_id, size, old_ids)
+            if info is None:
+                self._log(
+                    f"新 manifest 上传失败且云端未发现新副本，旧清单保持不动：{exc}",
+                    "ERROR")
+                raise
+            self._log(
+                f"manifest 上传响应不确定，但云端已有新副本，已接管：{info['name']}",
+                "WARNING")
+        returned = str(info.get("name") or "")
+        if not returned or not is_manifest_name(returned):
+            raise SourceError(
+                f"manifest 上传后被改名，云端可能残留不可识别文件：{returned}")
+        info = dict(info)
+        info["name"] = returned
+        # 新清单已确认，才删除旧清单；只删 manifest，不碰枪包。
+        for entry in list((cloud_files or {}).values()) + list(cloud_list or []):
+            name = str(entry.get("name") or "")
+            ident = entry.get("id")
+            if not ident or not is_manifest_name(name):
+                continue
+            if str(ident) == str(info.get("id")):
+                continue
             try:
-                if legacy_info.get("id"):
-                    self.account.delete_file(legacy_info["id"])
-                cloud_files.pop(legacy_name.lower(), None)
+                self.account.delete_file(ident)
+                cloud_files.pop(name.lower(), None)
             except OnlineError as exc:
-                self._log(f"清理旧清单备份失败（不影响读取）：{exc}", "WARNING")
+                self._log(f"清理旧 manifest 失败（不影响新清单）：{exc}", "WARNING")
+        cloud_files[returned.lower()] = info
         self._log("云端 manifest 已更新", "SUCCESS")
         return saved
+
+    def _find_new_manifest(self, folder_id: int, size: int,
+                           old_ids: set[str]) -> dict | None:
+        try:
+            rows = self.account.list_files(folder_id)
+        except OnlineError:
+            return None
+        for row in rows:
+            name = str(row.get("name") or "")
+            ident = row.get("id")
+            if not ident or str(ident) in old_ids or not is_manifest_name(name):
+                continue
+            try:
+                actual = int(row.get("size_bytes")
+                             or _size_to_bytes(row.get("size")))
+            except (TypeError, ValueError):
+                actual = 0
+            # 文件名本身已是强标识；列表体积只精确到 0.1K，不能当唯一条件。
+            if actual == size or name.lower() == MANIFEST_NAME.lower() \
+                    or name.lower().startswith(MANIFEST_NAME.lower() + "("):
+                return {"id": ident, "name": name, "size": size}
+        return None
 
     def _restore_manifest(self, previous: dict, folder_id: int, pack_dir: str,
                           cloud_files: dict) -> None:

@@ -16,7 +16,7 @@ from mock_lanzou_account import MockLanzouAccount
 from online import diff, hashing
 from online.errors import AuthError, SourceError
 from online.manifest import loads
-from online.provider_lanzou import MANIFEST_NAME
+from online.provider_lanzou import MANIFEST_NAME, is_manifest_name
 from online.service import OnlineService, PresetRef
 
 
@@ -175,6 +175,21 @@ class PublishLoopTest(unittest.TestCase):
         account = self.account_server
         return account.folder_id(name, account.folder_id("PulsesSwap"))
 
+    def _manifest_bytes(self, files):
+        candidates = [raw for name, raw in files.items()
+                      if is_manifest_name(name)]
+        self.assertTrue(candidates, "云端没有 manifest")
+        best = None
+        for raw in candidates:
+            try:
+                data = loads(raw.decode("utf-8"), fmt="cfg")
+            except Exception:
+                continue
+            if best is None or int(data.get("generation") or 0) > int(best.get("generation") or 0):
+                best = data
+        self.assertIsNotNone(best)
+        return best
+
     def test_failed_upload_keeps_old_version_downloadable(self):
         self._login()
         self.dev.set_cloud_path("测试预设", "/PulsesSwap/测试预设")
@@ -184,7 +199,7 @@ class PublishLoopTest(unittest.TestCase):
         self.assertTrue(first.ok, first.failed)
         folder = self._cloud_folder()
         before = self.account_server.files_in(folder)
-        before_manifest = loads(before[MANIFEST_NAME].decode("utf-8"), fmt="cfg")
+        before_manifest = self._manifest_bytes(before)
         old_readme = self._cloud_name(before_manifest, "readme.txt")
         self.assertEqual(before[old_readme], b"hello")
 
@@ -200,7 +215,7 @@ class PublishLoopTest(unittest.TestCase):
         after = self.account_server.files_in(folder)
         # 旧文件没有被提前删除，旧 manifest 也还在
         self.assertEqual(after[old_readme], b"hello")
-        manifest = loads(after[MANIFEST_NAME].decode("utf-8"), fmt="cfg")
+        manifest = self._manifest_bytes(after)
         self.assertEqual(manifest["version"], "v1.0.0")
         for entry in manifest["files"]:
             cloud_name = entry.get("cloud") or entry["path"]
@@ -230,7 +245,7 @@ class PublishLoopTest(unittest.TestCase):
         folder = self._cloud_folder()
         account = self.dev._require_account()
         files = self.account_server.files_in(folder)
-        data = loads(files[MANIFEST_NAME].decode("utf-8"), fmt="cfg")
+        data = self._manifest_bytes(files)
         legacy = {"schema": 1, "name": data["name"],
                   "version": data["version"], "generation": data["generation"],
                   "min_app": data["min_app"], "notes": data["notes"],
@@ -256,7 +271,7 @@ class PublishLoopTest(unittest.TestCase):
         files = self.account_server.files_in(folder)
         self.assertIn(MANIFEST_NAME, files)
         self.assertNotIn("_pulses_manifest.txt", files)
-        upgraded = loads(files[MANIFEST_NAME].decode("utf-8"), fmt="cfg")
+        upgraded = self._manifest_bytes(files)
         self.assertEqual(upgraded["version"], "v2")
         self.assertEqual(upgraded["schema"], 2)
         self.assertTrue(upgraded["manifest_sha256"])
@@ -275,7 +290,7 @@ class PublishLoopTest(unittest.TestCase):
         self.assertTrue(result.ok, result.failed)
         folder = self._cloud_folder()
         files = self.account_server.files_in(folder)
-        manifest = loads(files[MANIFEST_NAME].decode("utf-8"), fmt="cfg")
+        manifest = self._manifest_bytes(files)
         paths = {e["path"] for e in manifest["files"]}
         self.assertNotIn("brand_new.zip", paths)
         for entry in manifest["files"]:
@@ -297,7 +312,7 @@ class PublishLoopTest(unittest.TestCase):
         self.assertTrue(second.ok, second.failed)
         folder = self._cloud_folder()
         files = self.account_server.files_in(folder)
-        manifest = loads(files[MANIFEST_NAME].decode("utf-8"), fmt="cfg")
+        manifest = self._manifest_bytes(files)
         entry = next(e for e in manifest["files"] if e["path"] == "readme.txt")
         cloud_name = entry.get("cloud") or entry["path"]
         self.assertIn(cloud_name, files)

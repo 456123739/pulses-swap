@@ -15,7 +15,7 @@ from mock_lanzou_account import MockLanzouAccount
 from online import diff, hashing
 from online.errors import AuthError, SourceError
 from online.manifest import dumps, loads, normalize
-from online.provider_lanzou import MANIFEST_NAME
+from online.provider_lanzou import MANIFEST_NAME, is_manifest_name
 from online.provider_lanzou_account import LanzouAccount
 from online.publisher import Publisher
 
@@ -58,8 +58,17 @@ class PublisherTest(unittest.TestCase):
 
     def cloud_manifest(self):
         files = self.server.files_in(self.folder)
-        raw = files.get(MANIFEST_NAME)
-        return loads(raw.decode("utf-8"), fmt="cfg") if raw else None
+        parsed = []
+        for name, raw in files.items():
+            if not is_manifest_name(name):
+                continue
+            try:
+                data = loads(raw.decode("utf-8"), fmt="cfg")
+            except Exception:
+                continue
+            parsed.append((int(data.get("generation") or 0), data))
+        parsed.sort(key=lambda item: item[0], reverse=True)
+        return parsed[0][1] if parsed else None
 
     def publish(self, *, version="1.0.0", selection=None, notes="",
                 generation=0, cancel=None):
@@ -80,7 +89,7 @@ class PublisherTest(unittest.TestCase):
     def _rewrite_cloud_manifest(self, data: dict) -> None:
         """把改过的 manifest 塞回云端（模拟"上次发布留下的记录"）。"""
         for info in self.account.list_files(self.folder):
-            if info["name"] == MANIFEST_NAME:
+            if is_manifest_name(info["name"]):
                 self.account.delete_file(info["id"])
         path = Path(self.temp.name) / MANIFEST_NAME
         path.write_text(dumps(data, fmt="cfg"), encoding="utf-8")
@@ -119,9 +128,11 @@ class PublisherTest(unittest.TestCase):
         self.assertTrue(result.manifest.get("manifest_sha256"))
 
         files = self.server.files_in(self.folder)
-        expected = {MANIFEST_NAME} | {self._cloud_name(p)
-                                      for p in ("alpha.zip", "beta.zip",
-                                                "readme.txt")}
+        manifest_names = {name for name in files if is_manifest_name(name)}
+        self.assertEqual(len(manifest_names), 1)
+        expected = manifest_names | {self._cloud_name(p)
+                                     for p in ("alpha.zip", "beta.zip",
+                                               "readme.txt")}
         self.assertEqual(set(files), expected)
 
         manifest = self.cloud_manifest()
@@ -184,10 +195,12 @@ class PublisherTest(unittest.TestCase):
             previous_manifest=previous)
         self.assertFalse(result.ok)
         files = self.server.files_in(self.folder)
-        self.assertIn("_pulses_manifest.txt", files)
-        backup = loads(files["_pulses_manifest.txt"].decode("utf-8"), fmt="cfg")
-        self.assertEqual(backup["version"], "1.0.0")
-        self.assertTrue(backup["files"])
+        # 新设计不删除旧清单：上传失败时旧 .cfg 仍然完整可读。
+        manifests = [name for name in files if is_manifest_name(name)]
+        self.assertTrue(manifests)
+        old = self.cloud_manifest()
+        self.assertEqual(old["version"], "1.0.0")
+        self.assertTrue(old["files"])
 
     def test_restore_refuses_empty_manifest(self):
         publisher = Publisher(self.account, str(self.staging), str(self.root))

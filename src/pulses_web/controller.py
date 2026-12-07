@@ -853,18 +853,27 @@ class AppController:
             state = _pm_theme_state(pm, name)
             if state.get("mode") == "themes" and state.get("themes"):
                 try:
-                    pm.theme_index(name)
+                    data = pm.theme_index(name)
                 except Exception as exc:            # noqa: BLE001
                     self.add_log(
                         f"原主题选择已失效，改为完整加载「{name}」：{exc}",
                         "WARNING")
                 else:
-                    try:
-                        return self.apply_preset(
-                            name, ctx, themes=list(state["themes"]))
-                    except TypeError:
-                        # 测试替身/旧签名只接受 (name, ctx)
-                        return self.apply_preset(name, ctx)
+                    available = {str(item.get("id"))
+                                 for item in (data.get("themes") or [])}
+                    missing = [item for item in state["themes"]
+                               if item not in available]
+                    if missing:
+                        self.add_log(
+                            f"原主题包已被删除（{len(missing)} 个），改为完整加载「{name}」",
+                            "WARNING")
+                    else:
+                        try:
+                            return self.apply_preset(
+                                name, ctx, themes=list(state["themes"]))
+                        except TypeError:
+                            # 测试替身/旧签名只接受 (name, ctx)
+                            return self.apply_preset(name, ctx)
         try:
             return self.apply_preset(name, ctx, full=True)
         except TypeError:
@@ -1319,6 +1328,9 @@ class AppController:
             "offline": plan.offline,
             "source_error": plan.source_error,
             "clean": plan.is_clean,
+            "theme_changed": bool(getattr(plan, "theme_changed", False)),
+            "theme_removed": bool(getattr(plan, "theme_removed", False)),
+            "theme_error": str(getattr(plan, "theme_error", "") or ""),
         }
 
     @_locked
@@ -1336,12 +1348,14 @@ class AppController:
         if plan.offline:
             raise ValueError("云端暂时不可用，这是缓存计划，不能拿来同步；请联网后重新检查")
         planned = {i.path for i in plan.items if i.action not in ("skip", "blocked")}
+        theme_changes = bool(getattr(plan, "theme_changed", False)
+                             or getattr(plan, "theme_removed", False))
         if selection is None:
             selection = [i.path for i in plan.items
                          if i.action not in ("skip", "blocked")]
         else:
             selection = [p for p in selection if p in planned]
-            if not selection:
+            if not selection and not theme_changes:
                 raise ValueError("请至少勾选一项属于当前计划的文件")
         if ctx:
             def on_progress(done, total, index, count, entry):
@@ -1371,6 +1385,11 @@ class AppController:
             self._rev += 1
             raise
         outcome = self._serialize(result)
+        if self.preset_manager and name in self.preset_manager.presets:
+            # 主题索引随同步落盘后，立即重读预设；否则界面仍用旧分组。
+            reload_preset = getattr(self.preset_manager, "reload_preset", None)
+            if callable(reload_preset):
+                reload_preset(name)
         cancelled = bool(outcome.get("cancelled") or (ctx and ctx.cancelled))
         failed = len(outcome.get("failed") or [])
         ok = not cancelled and not failed and outcome.get("ok", True)
@@ -1503,7 +1522,7 @@ class AppController:
             if blocked:
                 self.add_log(f"一键更新：{len(blocked)} 个文件无法自动处理，已跳过",
                              "WARNING")
-            if not selection:
+            if not selection and not plan.has_theme_changes:
                 if blocked:
                     raise ValueError(f"更新未完成：{len(blocked)} 个文件受限，无法自动处理")
                 message = ("当前预设已是最新" if not plan.has_changes
@@ -1524,7 +1543,10 @@ class AppController:
                 applied = True
             out["applied"] = applied
             result = out.get("result") or {}
-            out["changed"] = len(result.get("installed") or []) + len(result.get("removed") or [])
+            out["changed"] = (len(result.get("installed") or [])
+                              + len(result.get("removed") or [])
+                              + int(bool(result.get("theme_installed")
+                                         or result.get("theme_removed"))))
             failed_items = len(result.get("failed") or [])
             cancelled = bool(result.get("cancelled") or (ctx and ctx.cancelled))
             out["ok"] = not cancelled and failed_items == 0 and result.get("ok", True)

@@ -179,6 +179,15 @@ function Modal({ modal, onClose }) {
   const submitted = useRef(false)
   const cardRef = useRef(null)
   const previousFocus = useRef(null)
+  const requestClose = () => { if (!submitted.current && !pending) onClose(modal?.id) }
+  useEffect(() => {
+    if (!modal) return undefined
+    const onKey = (e) => {
+      if (e.key === 'Escape') { e.preventDefault(); requestClose() }
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [modal?.id, pending])
   useEffect(() => {
     setValue(modal?.value || ''); setPassword(''); submitted.current = false
     setRepairAck(false); setMinecraftAck(false); setError(''); setPending(false)
@@ -197,7 +206,7 @@ function Modal({ modal, onClose }) {
       setUploadVersion(modal.version || '')
       setUploadNotes(modal.notes || '')
     }
-  }, [modal?.kind, modal?.preset?.name, modal?.cloudPath])
+  }, [modal?.id, modal?.kind, modal?.preset?.name, modal?.preset?.version, modal?.cloudPath])
   if (!modal) return null
   const submit = async () => {
     if (submitted.current || pending) return
@@ -222,7 +231,7 @@ function Modal({ modal, onClose }) {
     submitted.current = true
     try {
       const outcome = await Promise.resolve(callback(payload))
-      if (outcome !== false) onClose() // 回调主动接管下一个弹窗时保持当前窗
+      if (outcome !== false) onClose(modal.id) // 旧回调不能关闭后来打开的弹窗
     } catch (err) {
       setError(err?.message || '操作失败，请再试一次')
       submitted.current = false
@@ -231,7 +240,7 @@ function Modal({ modal, onClose }) {
     }
   }
   return (
-    <div className="modal-mask" onMouseDown={(e) => { if (e.target === e.currentTarget) onClose() }}>
+    <div className="modal-mask" onMouseDown={(e) => { if (e.target === e.currentTarget) requestClose() }}>
       <motion.div ref={cardRef} tabIndex={-1} className="modal-card" role="dialog" aria-modal="true" aria-labelledby="modal-title"
         initial={{ opacity: 0, scale: 0.96, y: 10 }} animate={{ opacity: 1, scale: 1, y: 0 }}
         transition={{ type: 'spring', stiffness: 380, damping: 30 }}
@@ -246,7 +255,7 @@ function Modal({ modal, onClose }) {
             e.preventDefault(); submit()
           }
         }}>
-        <div className="modal-head"><h3 id="modal-title">{modal.title}</h3><button className="icon-btn" aria-label="关闭" onClick={onClose}><Icon name="close" /></button></div>
+        <div className="modal-head"><h3 id="modal-title">{modal.title}</h3><button className="icon-btn" aria-label="关闭" disabled={pending} onClick={requestClose}><Icon name="close" /></button></div>
         {modal.body && <p className="modal-body">{modal.body}</p>}
         {modal.kind === 'prompt' && (
           <label className="field"><span>{modal.label || '名称'}</span>
@@ -352,7 +361,7 @@ function Modal({ modal, onClose }) {
         )}
         {error && <p className="modal-error" role="alert">{error}</p>}
         <div className="modal-actions">
-          <button className="btn ghost" onClick={onClose}>取消</button>
+          <button className="btn ghost" disabled={pending} onClick={requestClose}>取消</button>
           <button className="btn primary" disabled={pending || (modal.kind === 'repair' && !repairAck) || (modal.kind === 'minecraft' && !minecraftAck)} onClick={submit}>{pending ? '处理中…' : (modal.confirm || '确定')}</button>
         </div>
       </motion.div>
@@ -705,7 +714,7 @@ function ThemeManager({ preset, data, loading, error, busy, onClose, onSave, onD
   const dirty = Boolean(data?.themes) && JSON.stringify(draft) !== JSON.stringify(data.themes)
   dirtyRef.current = dirty
   const requestClose = () => {
-    if (saving) return
+    if (saving || savingRef.current) return
     if (dirty) confirm('放弃修改？', '主题包有未保存的修改，关闭后会丢失。', onClose)
     else onClose()
   }
@@ -721,6 +730,30 @@ function ThemeManager({ preset, data, loading, error, busy, onClose, onSave, onD
     setDraft((items) => [...items, { id: '', name: `主题包 ${number}`, description: '', gunpacks: [] }])
     setCurrent(draft.length)
     setSearch('')
+    setLocalError('')
+  }
+  const duplicateTheme = () => {
+    if (!theme || savingRef.current || busy) return
+    const names = new Set(draft.map((item) => String(item.name || '').trim().toLowerCase()))
+    let name = `${theme.name} 副本`
+    let number = 2
+    while (names.has(name.toLowerCase())) { name = `${theme.name} 副本 ${number}`; number += 1 }
+    setDraft((items) => [...items.slice(0, current + 1),
+      { ...JSON.parse(JSON.stringify(theme)), id: '', name },
+      ...items.slice(current + 1)])
+    setCurrent(current + 1)
+    setLocalError('')
+  }
+  const moveTheme = (direction) => {
+    const target = current + direction
+    if (!theme || savingRef.current || busy || target < 0 || target >= draft.length) return
+    setDraft((items) => {
+      const next = [...items]
+      const [item] = next.splice(current, 1)
+      next.splice(target, 0, item)
+      return next
+    })
+    setCurrent(target)
     setLocalError('')
   }
   const removeTheme = () => {
@@ -813,7 +846,12 @@ function ThemeManager({ preset, data, loading, error, busy, onClose, onSave, onD
                     })}
                   </div>
                   <div className="theme-editor-foot"><span>已选 {selected.size} 个 · {formatBytes((theme.gunpacks || []).reduce((sum, name) => sum + (packs.find((p) => p.name === name)?.size || 0), 0))}</span>
-                    <div className="button-row"><button className="btn ghost small danger-text" onClick={removeTheme} disabled={saving || busy}>删除主题包</button><button className="btn primary small" onClick={save} disabled={saving || busy || !dirty}>{saving ? '保存中…' : '保存主题包'}</button></div></div>
+                    <div className="button-row">
+                      <button className="btn ghost small" onClick={duplicateTheme} disabled={saving || busy}>复制</button>
+                      <button className="btn ghost small" onClick={() => moveTheme(-1)} disabled={saving || busy || current === 0} aria-label="上移主题包">上移</button>
+                      <button className="btn ghost small" onClick={() => moveTheme(1)} disabled={saving || busy || current === draft.length - 1} aria-label="下移主题包">下移</button>
+                      <button className="btn ghost small danger-text" onClick={removeTheme} disabled={saving || busy}>删除主题包</button>
+                      <button className="btn primary small" onClick={save} disabled={saving || busy || !dirty}>{saving ? '保存中…' : '保存主题包'}</button></div></div>
                 </> : <div className="theme-loading">还没有主题包，点左侧「+ 新建」</div>}
               </section>
             </div>
@@ -830,6 +868,14 @@ function ThemePicker({ preset, data, busy, onClose, onApply }) {
     data?.state?.mode === 'themes' ? data.state.themes : themes.map((item) => item.id)))
   const [full, setFull] = useState(false)
   const [error, setError] = useState('')
+  useEffect(() => {
+    const remembered = data?.state?.mode === 'themes'
+      ? data.state.themes.filter((id) => themes.some((item) => item.id === id))
+      : []
+    setSelected(new Set(remembered.length ? remembered : themes.map((item) => item.id)))
+    setFull(false)
+    setError('')
+  }, [preset?.name, data?.revision])
   const names = new Set()
   let size = 0
   for (const theme of themes) {
@@ -1321,7 +1367,7 @@ function Manage({ snap, actions, busy, tab = 'overview', onTab, publishNotes = '
           {!advanced && isDeveloper && <p className="auto-note">版本号会自动在当前版本上 +1，说明写「一键发布 · 上传 N 项」。想自己写？<button className="text-btn" onClick={() => actions.updateSettings({ advanced_actions: true })}>打开高级操作</button></p>}
           {advanced ? <div className="plan-cta">
             {!isDeveloper
-              ? <button className="btn primary plan-primary" disabled={!selected || !selectedPaths.size || busy || plan?.offline} onClick={() => actions.sync(selected.name, [...selectedPaths])}>同步选中</button>
+              ? <button className="btn primary plan-primary" disabled={!selected || !selectedPaths.size || busy || plan?.offline || (selected?.group && selected?.applied)} title={selected?.group && selected?.applied ? '预设组已应用：请用一键更新自动收回并恢复主题选择，或先在详情里收回' : undefined} onClick={() => actions.sync(selected.name, [...selectedPaths])}>同步选中</button>
               : snap.publish_ready
               ? <button className="btn primary plan-primary" disabled={busy || plan?.offline} onClick={() => actions.publish(selected.name, publishVersion || selected.version, publishNotes, [...selectedPaths])}>发布选中</button>
               : <button className="btn primary plan-primary" disabled={busy || !selected} onClick={() => actions.publishPlan(selected.name)}>生成发布计划</button>}
@@ -1647,6 +1693,15 @@ export default function App() {
   const [busy, setBusy] = useState(null)
   const [toast, setToast] = useState(null)
   const [modal, setModal] = useState(null)
+  const modalIdRef = useRef(0)
+  const modalRef = useRef(null)
+  const themeModalRef = useRef(null)
+  const themeReadRef = useRef(0)
+  const presetSelectRef = useRef(0)
+  const settingsRef = useRef({})
+  const [directBusy, setDirectBusy] = useState(false)
+  const directBusyRef = useRef(false)
+  const snapshotRef = useRef(snap)
   const [themeModal, setThemeModal] = useState(null)
   const [applyPicker, setApplyPicker] = useState(null)
   const [cover, setCover] = useState({ active: false, phase: 'idle' })
@@ -1658,6 +1713,17 @@ export default function App() {
   const autoCheckRef = useRef('')
   const toastTimer = useRef(null)
 
+  modalRef.current = modal
+  themeModalRef.current = themeModal
+  snapshotRef.current = snap
+  const openModal = useCallback((config) => {
+    const next = { ...config, id: ++modalIdRef.current }
+    setModal(next)
+    return next.id
+  }, [])
+  const closeModal = useCallback((id) => {
+    setModal((current) => (id == null || current?.id === id) ? null : current)
+  }, [])
   const submittingJobRef = useRef(false)
   const pendingJobEvents = useRef([])
   const jobHandlerRef = useRef(null)
@@ -1678,10 +1744,22 @@ export default function App() {
     toastTimer.current = setTimeout(() => setToast(null), action ? 9000 : 3200)
   }, [])
 
-  const refreshPreset = useCallback(async (name) => {
+  const runDirect = useCallback(async (fn) => {
+    if (directBusyRef.current || busyRef.current) {
+      showToast('另一个操作还在进行，等它结束再点', 'warning')
+      return false
+    }
+    directBusyRef.current = true
+    setDirectBusy(true)
+    try { return await fn() }
+    finally { directBusyRef.current = false; setDirectBusy(false) }
+  }, [showToast])
+
+
+  const refreshPreset = useCallback((name) => runDirect(async () => {
     try { const state = await invoke('preset.refresh', { name }); setSnap(state); showToast('已重新扫描枪包', 'success') }
     catch (err) { showToast(err.message, 'error') }
-  }, [showToast])
+  }), [runDirect, showToast])
 
   const refresh = useCallback(async () => {
     try {
@@ -1820,14 +1898,17 @@ export default function App() {
   }, [])
 
   const prompt = useCallback((title, label, value, onConfirm) => {
-    setModal({ kind: 'prompt', title, label, value, onConfirm })
+    openModal({ kind: 'prompt', title, label, value, onConfirm })
   }, [])
   const confirm = useCallback((title, body, onConfirm) => {
-    setModal({ kind: 'confirm', title, body, onConfirm })
+    openModal({ kind: 'confirm', title, body, onConfirm })
   }, [])
   const confirmMinecraft = useCallback((title, body, onConfirm) => {
-    setModal({ kind: 'minecraft', title, body, confirm: '继续上传', onConfirm })
+    openModal({ kind: 'minecraft', title, body, confirm: '继续上传', onConfirm })
     return false
+  }, [])
+  const confirmAction = useCallback((title, body, onConfirm, kind = 'confirm') => {
+    openModal({ kind, title, body, onConfirm })
   }, [])
 
   const startJob = useCallback(async (method, params, title) => {
@@ -1908,28 +1989,31 @@ export default function App() {
     try { const data = await invoke('pack.open_tacz'); showToast('已打开 TACZ 文件夹', 'success'); return data }
     catch (err) { showToast(err.message, 'error') }
   }, [showToast])
-  const clearCache = useCallback(async () => {
+  const clearCache = useCallback(() => runDirect(async () => {
     try { const data = await invoke('online.clear_cache'); setSnap(data.state); showToast('缓存已清理', 'success') }
     catch (err) { showToast(err.message, 'error') }
-  }, [showToast])
-  const clearLogs = useCallback(async () => {
+  }), [runDirect, showToast])
+  const clearLogs = useCallback(() => runDirect(async () => {
     try { const state = await invoke('app.logs.clear'); setSnap(state); setLogs([]); showToast('日志已清空', 'info') }
     catch (err) { showToast(err.message, 'error') }
-  }, [showToast])
+  }), [runDirect, showToast])
   const openDatabase = useCallback(async () => {
     try {
       const path = await pickFolder()
       if (path) startJob('db.open', { path }, '打开数据库')
     } catch (err) { showToast(err.message, 'error') }
   }, [startJob, showToast])
-  const select = useCallback(async (name) => {
-    try { const state = await invoke('preset.select', { name }); setSnap(state) }
-    catch (err) { showToast(err.message, 'error') }
-  }, [showToast])
+  const select = useCallback((name) => runDirect(async () => {
+    const request = ++presetSelectRef.current
+    try {
+      const state = await invoke('preset.select', { name })
+      if (request === presetSelectRef.current) setSnap(state)
+    } catch (err) { showToast(err.message, 'error') }
+  }), [runDirect, showToast])
   const createPreset = useCallback(async (name) => {
     if (!name?.trim()) throw new Error('预设名不能为空')
-    try { const state = await invoke('preset.create', { name: name.trim() }); setSnap(state); showToast('预设已创建', 'success') }
-    catch (err) { showToast(err.message, 'error') }
+    const state = await invoke('preset.create', { name: name.trim() })
+    setSnap(state); showToast('预设已创建', 'success')
   }, [showToast])
   const rename = useCallback((item) => prompt('重命名预设', '新名称', item.name, async (v) => {
     if (!v?.trim()) throw new Error('名称不能为空')
@@ -1952,15 +2036,18 @@ export default function App() {
     }), [confirm, showToast])
   const saveVersion = useCallback(async (name, version) => {
     if (!String(version || '').trim()) throw new Error('版本号不能为空')
-    try { const state = await invoke('preset.version', { name, version }); setSnap(state); showToast('版本已保存', 'success') }
-    catch (err) { showToast(err.message, 'error') }
+    const state = await invoke('preset.version', { name, version })
+    setSnap(state); showToast('版本已保存', 'success')
   }, [showToast])
   const manageThemes = useCallback(async (item) => {
+    const request = ++themeReadRef.current
     setThemeModal({ preset: item, data: null, loading: true, error: '' })
     try {
       const data = await invoke('preset.themes.read', { name: item.name })
+      if (request !== themeReadRef.current) return
       setThemeModal({ preset: item, data, loading: false, error: '' })
     } catch (err) {
+      if (request !== themeReadRef.current) return
       setThemeModal({ preset: item, data: null, loading: false, error: err.message })
     }
   }, [])
@@ -2153,7 +2240,7 @@ export default function App() {
   const openUpload = useCallback((name) => {
     const preset = (snap.presets || []).find((p) => p.name === name)
     if (preset?.bound) { publishNew(name); return }        // 已绑定的走一键上传
-    setModal({
+    openModal({
       kind: 'upload', title: '上传到云端 · 首次初始化', preset,
       cloudPath: `/PulsesSwap/${name}`, version: preset?.version || 'v1.0.0', notes: '',
       confirm: '开始上传',
@@ -2179,38 +2266,44 @@ export default function App() {
         const detail = [plan?.message, plan?.missing?.length ? `缺少：${plan.missing.join('、')}` : '',
           plan?.extra?.length ? `多出：${plan.extra.join('、')}` : '',
           plan?.duplicates?.length ? `重复：${plan.duplicates.join('、')}` : ''].filter(Boolean).join('；')
-        setModal({ kind: 'confirm', title: '无法修复云端清单', body: detail || '云端与本地文件名不一致', confirm: '知道了', onConfirm: async () => {} })
+        openModal({ kind: 'confirm', title: '无法修复云端清单', body: detail || '云端与本地文件名不一致', confirm: '知道了', onConfirm: async () => {} })
         return
       }
-      setModal({ kind: 'repair', title: '修复云端清单', plan, confirm: '上传清单',
+      openModal({ kind: 'repair', title: '修复云端清单', plan, confirm: '上传清单',
         onConfirm: async () => { startJob('online.manifest.repair.run', { name }, '修复云端清单') } })
     } catch (err) { showToast(err.message, 'error') }
   }, [showToast, startJob])
   const publishPlan = useCallback((name) => startJob('online.publish.plan', { name }, '生成发布计划'), [startJob])
   const publish = useCallback((name, version, notes, selection) => {
-    if (!version?.trim()) { showToast('请填写版本号', 'warning'); return }
+    if (!version?.trim()) { showToast('请填写版本号', 'warning'); return false }
+    const target = (snap.presets || []).find((item) => item.name === name)
+    if (target?.applied) {
+      return confirmMinecraft(`发布「${name}」前请退出 Minecraft`,
+        `发布时会收回「${name}」的枪包，上传完成前不要启动游戏；完成后软件会尽量换回。`,
+        () => startJob('online.publish.run', { name, version: version.trim(), notes, selection }, '发布预设'))
+    }
     startJob('online.publish.run', { name, version: version.trim(), notes, selection }, '发布预设')
-  }, [startJob, showToast])
-  const addFromCloud = useCallback(() => setModal({ kind: 'cloudadd', title: '从云端添加预设', confirm: '读取并创建',
+  }, [startJob, showToast, snap.presets, confirmMinecraft])
+  const addFromCloud = useCallback(() => openModal({ kind: 'cloudadd', title: '从云端添加预设', confirm: '读取并创建',
     onConfirm: async ({ url, password }) => {
-      if (!url?.trim()) { showToast('请填写分享链接', 'warning'); return }
+      if (!url?.trim()) { showToast('请填写分享链接', 'warning'); throw new Error('请填写分享链接') }
       startJob('online.add', { url: url.trim(), password }, '从云端添加')
     } }), [startJob, showToast])
-  const login = useCallback(() => setModal({ kind: 'login', title: '登录蓝奏云', body: '登录后才能上传/发布；只下载预设不用登录。', confirm: '登录', onConfirm: async ({ username, password }) => {
+  const login = useCallback(() => openModal({ kind: 'login', title: '登录蓝奏云', body: '登录后才能上传/发布；只下载预设不用登录。', confirm: '登录', onConfirm: async ({ username, password }) => {
     if (!username?.trim()) throw new Error('请填写蓝奏账号（手机号或邮箱）')
     if (!password) throw new Error('请填写密码')
     const data = await invoke('account.login', { username, password })
     setSnap(data.state)
     showToast('登录成功', 'success')
   } }), [showToast])
-  const logout = useCallback(async () => {
+  const logout = useCallback(() => runDirect(async () => {
     try { const state = await invoke('account.logout'); setSnap(state); showToast('已退出认证', 'info') }
-    catch (err) { showToast(err.message, 'error') }
-  }, [showToast])
-  const updateSettings = useCallback(async (patch) => {
+    catch (err) { showToast(err.message, 'error'); throw err }
+  }), [runDirect, showToast])
+  const updateSettings = useCallback((patch) => runDirect(async () => {
     try { const state = await invoke('app.settings.update', patch); setSnap(state) }
     catch (err) { showToast(err.message, 'error') }
-  }, [showToast])
+  }), [runDirect, showToast])
 
   const navigate = useCallback((next) => {
     if (next === page) return
@@ -2225,7 +2318,10 @@ export default function App() {
 
   useEffect(() => {
     const onKey = (e) => {
-      if (e.key === 'Escape') { setModal(null); return }
+      if (e.key === 'Escape') {
+        if (!modalRef.current && applyPicker) setApplyPicker(null)
+        return
+      }
       const tag = (e.target?.tagName || '').toLowerCase()
       if (tag === 'input' || tag === 'textarea') return
       if ((e.metaKey || e.ctrlKey) && ['1', '2', '3', '4'].includes(e.key)) {
@@ -2236,7 +2332,7 @@ export default function App() {
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [navigate])
+  }, [navigate, closeModal, applyPicker, themeModal])
 
   const switchRole = useCallback(async (role) => {
     if (role === snap.role || roleSwitchRef.current) return
@@ -2271,11 +2367,11 @@ export default function App() {
   }, [snap.role, snap.online.account?.label, snap.settings?.animations, login, showToast])
 
   const openPresetDetail = useCallback(async (preset) => {
-    setModal({
+    const modalId = openModal({
       kind: 'preset', title: '预设详情', preset, details: null,
       confirm: '保存修改',
       onConfirm: async (payload) => {
-        if (!payload.name) { showToast('预设名不能为空', 'error'); return }
+        if (!payload.name) { showToast('预设名不能为空', 'error'); return false }
         try {
           let state = null
           if (payload.name !== preset.name) {
@@ -2289,23 +2385,22 @@ export default function App() {
           if (state) setSnap(state)
           else await refresh()
           showToast('预设已保存', 'success')
-        } catch (err) { showToast(err.message, 'error') }
+        } catch (err) { showToast(err.message, 'error'); throw err }
       },
     })
     try {
       const details = await invoke('preset.details', { name: preset.name })
-      setModal((m) => m?.kind === 'preset' && m.preset?.name === preset.name
-        ? { ...m, details } : m)
+      setModal((m) => m?.id === modalId ? { ...m, details } : m)
     } catch (err) {
       showToast(err.message, 'error')
-      setModal((m) => (m?.kind === 'preset' && m.preset?.name === preset.name
-        ? { ...m, details: { error: err.message } } : m))
+      setModal((m) => m?.id === modalId ? { ...m, details: { error: err.message } } : m)
     }
   }, [refresh, showToast])
   const actions = { openPack, openCloud, startJob, refreshPreset, removeBrokenThemes, reorderPresets, detach, cloudDelete, openTacz, clearCache, clearLogs, addFromCloud, openDatabase, select, createPreset, rename, delete: remove, saveVersion, apply, applyWithThemes, bind, unbind, check, sync, syncAuto, publishAuto, syncAllAuto, publishAllAuto, publishNew, openUpload, publishPlan, repairManifest, diagnose, publish, login, logout, updateSettings, switchRole, prompt, confirm, toast: showToast, navigate, cancelJob, presetDetails: openPresetDetail, importGunpacks, manageThemes, saveThemes, upgradeGroup, downgradeGroup }
   const animations = snap.settings?.animations !== false
-  const pageEl = page === 'home' ? <Home snap={snap} actions={actions} busy={busy} publishNotes={publishNotes} />
-    : page === 'manage' ? <Manage snap={snap} actions={actions} busy={busy} tab={manageTab} onTab={setManageTab} publishNotes={publishNotes} setPublishNotes={setPublishNotes} />
+  const actionBusy = busy || directBusy
+  const pageEl = page === 'home' ? <Home snap={snap} actions={actions} busy={actionBusy} publishNotes={publishNotes} />
+    : page === 'manage' ? <Manage snap={snap} actions={actions} busy={actionBusy} tab={manageTab} onTab={setManageTab} publishNotes={publishNotes} setPublishNotes={setPublishNotes} />
     : page === 'settings' ? <Settings snap={snap} actions={actions} />
     : <LogPage logs={logs} snap={snap} onClear={clearLogs} />
 
@@ -2340,10 +2435,10 @@ export default function App() {
       </main>
       <Cover state={cover} />
       <JobBar busy={busy} onCancel={cancelJob} />
-      <Modal modal={modal} onClose={() => setModal(null)} />
+      <Modal modal={modal} onClose={closeModal} />
       {themeModal && <ThemeManager preset={themeModal.preset} data={themeModal.data}
         loading={themeModal.loading} error={themeModal.error} busy={Boolean(busy)}
-        onClose={() => setThemeModal(null)} onSave={saveThemes}
+        onClose={() => { themeReadRef.current += 1; setThemeModal(null) }} onSave={saveThemes}
         onDowngrade={downgradeGroup} confirm={confirm} toast={showToast} />}
       {applyPicker && <ThemePicker preset={applyPicker.preset} data={applyPicker.data}
         busy={Boolean(busy)} onClose={() => setApplyPicker(null)}

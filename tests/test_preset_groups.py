@@ -1,3 +1,4 @@
+import json
 import shutil
 import tempfile
 import unittest
@@ -91,6 +92,37 @@ class PresetGroupManagerTests(unittest.TestCase):
                          {"b.zip", "c.zip"})
         self.assertEqual(len(self.pm.presets["大预设"]["gunpacks"]), 3)
         self.assertEqual(self.pm.theme_state_of("大预设")["themes"], [b_id])
+
+    def test_full_reload_of_already_applied_group_is_not_a_noop(self):
+        self.pm.upgrade_group("大预设")
+        data = self.pm.theme_index("大预设")
+        theme_id = data["themes"][0]["id"]
+        self.assertTrue(self.pm.apply_preset(
+            "大预设", selection={"a.zip"}, theme_ids=[theme_id]))
+        self.assertEqual({p.name for p in self.tacz.iterdir()}, {"a.zip"})
+        self.assertTrue(self.pm.apply_preset("大预设", full=True))
+        self.assertEqual({p.name for p in self.tacz.iterdir()},
+                         {"a.zip", "b.zip", "c.zip"})
+        self.assertEqual(self.pm.theme_state_of("大预设")["mode"], "full")
+
+    def test_downgrade_keeps_full_parent_index_after_partial_load(self):
+        self.pm.upgrade_group("大预设")
+        data = self.pm.theme_index("大预设")
+        theme_id = data["themes"][0]["id"]
+        self.pm.apply_preset("大预设", selection={"a.zip"}, theme_ids=[theme_id])
+        self.pm.downgrade_group("大预设")
+        index = json.loads((self.preset_dir / "index.json").read_text(encoding="utf-8"))
+        self.assertEqual(set(index["gunpacks"]), {"a.zip", "b.zip", "c.zip"})
+        self.assertEqual({p.name for p in self.tacz.iterdir()}, {"a.zip"})
+
+    def test_rename_moves_theme_state_key(self):
+        self.pm.upgrade_group("大预设")
+        data = self.pm.theme_index("大预设")
+        theme_id = data["themes"][0]["id"]
+        self.pm.apply_preset("大预设", selection={"a.zip"}, theme_ids=[theme_id])
+        self.assertTrue(self.pm.rename_preset("大预设", "新预设"))
+        self.assertEqual(self.pm.theme_state_of("新预设")["themes"], [theme_id])
+        self.assertNotIn("大预设", self.pm.theme_state.get("presets", {}))
 
     def test_state_persists_across_manager_reload(self):
         self.pm.upgrade_group("大预设")

@@ -949,11 +949,31 @@ class PresetManager:
             raise RuntimeError(f"删除主题包索引失败：{exc}")
         self.theme_state.setdefault('presets', {}).pop(name, None)
         self._write_theme_state()
+        # 降级只删主题划分，不能把父索引交给“只扫 tacz”的逻辑：
+        # 部分加载时未选枪包还在预设目录，直接重扫会缩水成子集。
+        if info.get('applied') and self.tacz_path:
+            merged = self._get_gunpacks_from_folder(Path(info['path']))
+            merged.update(self._get_gunpacks_from_folder(Path(self.tacz_path)))
+            if merged:
+                info['gunpacks'] = merged
+                index_file = Path(info['path']) / 'index.json'
+                try:
+                    data = json.loads(index_file.read_text(encoding='utf-8'))
+                except (OSError, ValueError):
+                    data = {}
+                data['gunpacks'] = merged
+                data['name'] = info.get('name', name)
+                data['applied'] = True
+                data.setdefault('version', info.get('version', 'v1.0.0'))
+                try:
+                    index_file.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding='utf-8')
+                except OSError as exc:
+                    self.log.log(f"降级后保存父索引失败：{exc}", 'ERROR')
         info.update({'group': False, 'theme_count': 0,
                      'theme_revision': 0, 'theme_error': ''})
         self.save_cache()
         self.log.log(
-            f"预设「{name}」已改回普通预设；tacz 里的枪包保持原样", 'SUCCESS')
+            f"预设「{name}」已改回普通预设；tacz 与父索引保持完整", 'SUCCESS')
         return self.theme_details(name)
 
     def save_themes(self, name: str, items: list[dict]) -> dict:
@@ -1120,6 +1140,10 @@ class PresetManager:
                 except Exception as exc:            # noqa: BLE001
                     self.log.log(
                         f"重命名后更新主题索引失败：{exc}", 'WARNING')
+            theme_states = self.theme_state.setdefault('presets', {})
+            if old_name in theme_states:
+                theme_states[new_name] = theme_states.pop(old_name)
+                self._write_theme_state()
             preset_info['path'] = str(new_path)
             preset_info['name'] = new_name
             self.presets[new_name] = preset_info
@@ -1284,7 +1308,8 @@ class PresetManager:
         if leftovers:
             # 把已经搬走的还回去，绝不留下“tacz 空了但标记已应用”的状态
             self._move_items(target, tacz, list(("description.txt", "index.json",
-                                                "version.txt")) + list(protected))
+                                                "version.txt")) + list(protected),
+                             only=set(moved))
             self.log.log(f"收回预设失败，仍有 {len(leftovers)} 项留在 tacz",
                          "ERROR")
             return False
@@ -1311,7 +1336,7 @@ class PresetManager:
                 break
         # 同一个预设重新应用（例如换一组主题包）必须继续走回收/重装，
         # 不能因为 applied 已经是它就提前返回。
-        if current_applied == preset_name and selection is None:
+        if current_applied == preset_name and selection is None and not full:
             return True
 
         target_preset = self.presets[preset_name]
