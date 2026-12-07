@@ -186,13 +186,13 @@ export default function CloudFiles({ snap, actions, busy }) {
           <div className="cloud-tools">
             <label className="cloud-search"><Icon name="search" size={13} />
               <input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="搜索当前目录" /></label>
-            <button className="btn small ghost" disabled={loading} onClick={() => { load(path); loadQuota() }}>
+            <button className="btn small ghost" disabled={loading || Boolean(busy)} onClick={() => { load(path); loadQuota() }}>
               <Icon name="refresh" />刷新</button>
             <label className="switch-label" title="每 20 秒自动刷新">
               <input type="checkbox" checked={auto} onChange={(e) => setAuto(e.target.checked)} />自动刷新
             </label>
             {snap.role === 'developer' && <>
-              <button className="btn small" onClick={mkdir}>新建文件夹</button>
+              <button className="btn small" disabled={Boolean(busy)} onClick={mkdir}>新建文件夹</button>
               <button className="btn small primary" disabled={Boolean(busy)} onClick={upload}>
                 <Icon name="upload" />上传</button>
             </>}
@@ -217,8 +217,8 @@ export default function CloudFiles({ snap, actions, busy }) {
               <span role="cell" className="muted">—</span>
               <span role="cell" className="muted">{folder.time || '—'}</span>
               <span role="cell" className="cloud-actions">
-                <button className="text-btn" onClick={() => copyShare(full(folder.name))}>分享</button>
-                {snap.role === 'developer' && <button className="text-btn danger-text"
+                <button className="text-btn" disabled={Boolean(busy)} onClick={() => copyShare(full(folder.name))}>分享</button>
+                {snap.role === 'developer' && <button className="text-btn danger-text" disabled={Boolean(busy)}
                   onClick={() => actions.cloudDelete('folder', folder.id, folder.name, full(folder.name))}>删除</button>}
               </span>
             </div>
@@ -231,8 +231,8 @@ export default function CloudFiles({ snap, actions, busy }) {
               <span role="cell" className="muted">{file.size || '—'}</span>
               <span role="cell" className="muted">{file.time || '—'}</span>
               <span role="cell" className="cloud-actions">
-                <button className="text-btn" onClick={() => download(file)}>下载</button>
-                {snap.role === 'developer' && <button className="text-btn danger-text"
+                <button className="text-btn" disabled={Boolean(busy)} onClick={() => download(file)}>下载</button>
+                {snap.role === 'developer' && <button className="text-btn danger-text" disabled={Boolean(busy)}
                   onClick={() => actions.cloudDelete('file', file.id, file.name)}>删除</button>}
                 {snap.role !== 'developer' && <span className="muted">只读</span>}
               </span>
