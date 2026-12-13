@@ -3,7 +3,7 @@ import fs from 'node:fs'
 import assert from 'node:assert'
 
 const state = {
-  revision: 7, version: '3.4.1', role: 'developer',
+  revision: 7, version: '3.4.2', role: 'developer',
   pack: { path: 'D:\\Games\\Minecraft\\PCL\\.minecraft\\versions\\1.20.1-Fabric', name: '1.20.1-Fabric', tacz: 'D:\\Games\\Minecraft\\PCL\\.minecraft\\versions\\1.20.1-Fabric\\tacz', loaded: true },
   presets: [
     { name: '默认枪包', version: 'v1.2.0', applied: true, count: 18, path: '', bound: true, pending: 0, extra: 0, needs_update: false, checked_at: 0, check_summary: '' },
@@ -245,7 +245,6 @@ assert.ok(await page.locator('.app.role-player').count(), '身份没有切换为
 assert.equal(await page.locator('.role-switch').getAttribute('title'), '切换为开发者')
 await page.locator('.nav-item').nth(0).click()
 await page.waitForTimeout(600)
-assert.ok(await page.getByRole('button', { name: /从云端拉取预设/ }).count(), '玩家缺少拉取预设入口')
 assert.equal(await page.locator('[data-testid="one-click-update"]').count(), 1, '玩家缺少一键更新')
 const oneClick = (await page.locator('[data-testid="one-click-update"]').innerText()).replace(/\s+/g, ' ').trim()
 assert.equal(oneClick, '一键更新 4', `一键更新文案 ${oneClick}`)

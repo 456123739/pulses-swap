@@ -22,19 +22,19 @@
   "firstManifest": {
     "files": [
       {
-        "cloud": "alpha.d900cd50.zip",
-        "packed_sha256": "d900cd5064d52f27827cb4948054e406fce3598a2c4734b73fe0976f3a44ae91",
+        "cloud": "alpha.19532a95.zip",
+        "packed_sha256": "19532a95268674263a88cc52dcd057bac82480d19ee120b544b6f8e18dc5e014",
         "packed_size": 154,
         "path": "alpha.zip",
-        "sha256": "d900cd5064d52f27827cb4948054e406fce3598a2c4734b73fe0976f3a44ae91",
+        "sha256": "19532a95268674263a88cc52dcd057bac82480d19ee120b544b6f8e18dc5e014",
         "size": 154,
         "type": "zip"
       }
     ],
     "format": "pulses-manifest",
-    "generated_at": "2026-12-07T23:13:19Z",
+    "generated_at": "2026-12-13T07:42:46Z",
     "generation": 1,
-    "manifest_sha256": "2d53c2860408b305cc42390304712a54184eee661344fa7f7228060ac20abef2",
+    "manifest_sha256": "031e8668dfc2e7e9d647ec4cdd86ed9a7e4aa047b7b751d0853dbfea7aa0d4b4",
     "min_app": "",
     "name": "模拟界面预设",
     "notes": "模拟数据首发：alpha",
@@ -45,28 +45,28 @@
   "secondManifest": {
     "files": [
       {
-        "cloud": "alpha.d900cd50.zip",
-        "packed_sha256": "d900cd5064d52f27827cb4948054e406fce3598a2c4734b73fe0976f3a44ae91",
+        "cloud": "alpha.19532a95.zip",
+        "packed_sha256": "19532a95268674263a88cc52dcd057bac82480d19ee120b544b6f8e18dc5e014",
         "packed_size": 154,
         "path": "alpha.zip",
-        "sha256": "d900cd5064d52f27827cb4948054e406fce3598a2c4734b73fe0976f3a44ae91",
+        "sha256": "19532a95268674263a88cc52dcd057bac82480d19ee120b544b6f8e18dc5e014",
         "size": 154,
         "type": "zip"
       },
       {
-        "cloud": "beta.f6fc5991.zip",
-        "packed_sha256": "f6fc59918aea6c4204b450bb401867277d43d9c93fad64d9fff61d260518bc10",
+        "cloud": "beta.aefa4a3e.zip",
+        "packed_sha256": "aefa4a3ed81bf49b56369e9a9fc327f6d151dd96da06ca10c53494e98c3c1412",
         "packed_size": 151,
         "path": "beta.zip",
-        "sha256": "f6fc59918aea6c4204b450bb401867277d43d9c93fad64d9fff61d260518bc10",
+        "sha256": "aefa4a3ed81bf49b56369e9a9fc327f6d151dd96da06ca10c53494e98c3c1412",
         "size": 151,
         "type": "zip"
       }
     ],
     "format": "pulses-manifest",
-    "generated_at": "2026-12-07T23:13:24Z",
+    "generated_at": "2026-12-13T07:42:51Z",
     "generation": 2,
-    "manifest_sha256": "34799dd9a5ed27cbb2b12623fd20fb6046e14ca0457b780ddf3207452fb553f4",
+    "manifest_sha256": "ad8cf269f7291b94132e6f009d7782010ade88a0ec2861666312bc64372bce34",
     "min_app": "",
     "name": "模拟界面预设",
     "notes": "一键发布 · 上传 1 项",
@@ -74,7 +74,7 @@
     "version": "v2.3.5"
   },
   "incrementalUploads": [
-    "beta.f6fc5991.zip",
+    "beta.aefa4a3e.zip",
     "_pulses_manifest.cfg"
   ],
   "cacheRejection": {

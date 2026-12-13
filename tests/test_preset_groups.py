@@ -179,5 +179,37 @@ class PresetGroupManagerTests(unittest.TestCase):
             self.pm.save_themes("大预设", [])
 
 
+
+
+class PresetGroupAuditRegressionTests(PresetGroupManagerTests):
+    def test_full_load_does_not_move_theme_backups_to_tacz(self):
+        self.pm.upgrade_group("大预设")
+        backup = self.preset_dir / "_pulses_themes.backup-test.json"
+        backup.write_text("backup", encoding="utf-8")
+        self.assertTrue(self.pm.apply_preset("大预设", full=True))
+        self.assertEqual({p.name for p in self.tacz.iterdir()},
+                         {"a.zip", "b.zip", "c.zip"})
+        self.assertTrue(backup.is_file())
+
+    def test_stale_editor_revision_is_rejected(self):
+        self.pm.upgrade_group("大预设")
+        revision = self.pm.theme_index("大预设")["revision"]
+        self.pm.save_themes("大预设", [
+            {"name": "其他编辑", "gunpacks": ["a.zip"]},
+        ], expected_revision=revision)
+        with self.assertRaises(themes.ThemeError):
+            self.pm.save_themes("大预设", [
+                {"name": "旧窗口", "gunpacks": ["b.zip"]},
+            ], expected_revision=revision)
+
+    def test_downgraded_partial_preset_reports_custom_not_full(self):
+        self.pm.upgrade_group("大预设")
+        theme_id = self.pm.theme_index("大预设")["themes"][0]["id"]
+        self.pm.apply_preset("大预设", selection={"a.zip"}, theme_ids=[theme_id])
+        self.pm.downgrade_group("大预设")
+        state = self.pm.theme_state_of("大预设")
+        self.assertEqual(state["mode"], "custom")
+
+
 if __name__ == "__main__":
     unittest.main()

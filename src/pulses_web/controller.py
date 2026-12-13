@@ -260,8 +260,7 @@ class AppController:
                 for name, info in self.preset_manager.presets.items():
                     view = self._check_view(name)
                     group = _pm_is_group(self.preset_manager, name)
-                    state = (_pm_theme_state(self.preset_manager, name)
-                             if group else {})
+                    state = _pm_theme_state(self.preset_manager, name)
                     theme_names = []
                     outdated = False
                     if group:
@@ -603,7 +602,8 @@ class AppController:
         if not pm or name not in pm.presets:
             raise ValueError("预设不存在")
         info = pm.presets[name]
-        pm.update_preset_index(name, from_tacz=bool(info.get("applied")))
+        from_tacz = bool(info.get("applied"))
+        pm.update_preset_index(name, from_tacz=from_tacz)
         pm.reload_preset(name)
         self._checks.pop(name, None)
         self._rev += 1
@@ -836,11 +836,12 @@ class AppController:
         return pm.theme_details(name)
 
     @_locked
-    def save_themes(self, name: str, themes: list[dict]):
+    def save_themes(self, name: str, themes: list[dict],
+                    revision: int | None = None):
         pm = self.preset_manager
         if not pm:
             raise ValueError("请先加载整合包")
-        details = pm.save_themes(name, themes or [])
+        details = pm.save_themes(name, themes or [], expected_revision=revision)
         self._rev += 1
         return {"group": details, "state": self.state()}
 
@@ -858,6 +859,12 @@ class AppController:
                     self.add_log(
                         f"原主题选择已失效，改为完整加载「{name}」：{exc}",
                         "WARNING")
+                    try:
+                        restored = self.apply_preset(name, ctx, full=True)
+                    except TypeError:
+                        restored = self.apply_preset(name, ctx)
+                    restored["restore_note"] = "原主题索引不可用，已完整加载全部枪包"
+                    return restored
                 else:
                     available = {str(item.get("id"))
                                  for item in (data.get("themes") or [])}
@@ -867,6 +874,12 @@ class AppController:
                         self.add_log(
                             f"原主题包已被删除（{len(missing)} 个），改为完整加载「{name}」",
                             "WARNING")
+                        try:
+                            restored = self.apply_preset(name, ctx, full=True)
+                        except TypeError:
+                            restored = self.apply_preset(name, ctx)
+                        restored["restore_note"] = "原主题包已被删除，已完整加载全部枪包"
+                        return restored
                     else:
                         try:
                             return self.apply_preset(
@@ -1209,7 +1222,9 @@ class AppController:
         if info.get("applied") and self.tacz_path:
             root = str(self.tacz_path)
             # 预设组部分加载：未选枪包仍在父预设目录，检查时两个根都要扫。
-            if _pm_is_group(self.preset_manager, name):
+            merged_roots = getattr(self.preset_manager, "_uses_merged_roots", None)
+            if (_pm_is_group(self.preset_manager, name)
+                    or (callable(merged_roots) and merged_roots(name))):
                 roots = (info["path"],)
         return PresetRef(name=name, path=info["path"],
                          root=root, applied=bool(info.get("applied")),
@@ -1537,6 +1552,7 @@ class AppController:
                         "changed": 0, "message": message}
             out = self.sync(name, selection, ctx)
             applied = False
+            applied_out = {}
             if was_applied:
                 applied_out = self._reapply_preset(name, ctx)
                 out["state"] = applied_out["state"]
@@ -1553,6 +1569,8 @@ class AppController:
             label = "更新已取消" if cancelled else "更新完成" if out["ok"] else "更新未完成"
             out["message"] = (f"{label} · 实际变更 {out['changed']} 项"
                               + (" · 已重新替换" if applied else "")
+                              + (f" · {applied_out.get('restore_note')}"
+                                 if applied_out.get("restore_note") else "")
                               + (f" · 失败 {failed_items} 项" if failed_items else "")
                               + " · 请重新检查")
             self._record_op(name, out["ok"], "sync", out["message"])
@@ -1638,11 +1656,15 @@ class AppController:
             if was_applied:
                 applied_out = self._reapply_preset(name, ctx)
                 out["state"] = applied_out["state"]
+            restore_note = (applied_out.get("restore_note")
+                            if was_applied else "")
             out["changed"] = len(selection) + (1 if theme_changes else 0)
             if selection:
                 out["message"] = f"发布完成 · {version} · {len(selection)} 项"
             else:
                 out["message"] = f"发布完成 · {version} · 主题包已更新"
+            if restore_note:
+                out["message"] += f" · {restore_note}"
             self._record_op(name, True, "publish", out["message"])
             out["state"] = self.state()
             return out

@@ -650,7 +650,7 @@ class OnlineService:
                                          for e in entries})
 
     def _fetch_theme_index(self, share: LanzouShare,
-                           manifest: dict) -> dict | None:
+                           manifest: dict) -> tuple[dict, bytes] | None:
         ref = manifest.get("theme_index")
         if not ref:
             return None
@@ -675,12 +675,14 @@ class OnlineService:
             raise SourceError("主题包索引大小与云端清单不一致")
         gunpacks = {str(entry.get("path") or ""): entry
                     for entry in manifest.get("files") or []}
-        return themes_mod.load_bytes(raw, preset=str(manifest.get("name") or ""),
+        data = themes_mod.load_bytes(raw,
+                                     preset=str(manifest.get("name") or ""),
                                      gunpacks=gunpacks)
+        return data, raw
 
     def _set_plan_theme(self, plan: diff.Plan, cloud: dict,
                         local_theme: dict | None, cloud_theme: dict | None,
-                        error: str = "") -> None:
+                        error: str = "", cloud_raw: bytes = b"") -> None:
         cloud_ref = cloud.get("theme_index") or {}
         # manifest 引用的是实际 JSON 文件字节摘要，不是内部规范化摘要；
         # 两种摘要混用会让相同主题每次都被判成有更新。
@@ -690,6 +692,7 @@ class OnlineService:
         plan.theme_local_sha = local_sha
         plan.theme_cloud_sha = cloud_sha
         plan.theme_cloud = cloud_theme
+        plan.theme_cloud_raw = cloud_raw
         plan.theme_revision = int((cloud_theme or cloud_ref).get("revision") or 0)
         plan.theme_names = [str(item.get("name") or "")
                             for item in (cloud_theme or {}).get("themes") or []]
@@ -841,8 +844,11 @@ class OnlineService:
         cloud_theme = None
         cloud_theme_error = ""
         local_theme_error = ""
+        cloud_theme_raw = b""
         try:
-            cloud_theme = self._fetch_theme_index(share, cloud)
+            fetched = self._fetch_theme_index(share, cloud)
+            if fetched is not None:
+                cloud_theme, cloud_theme_raw = fetched
         except Exception as exc:                    # noqa: BLE001
             cloud_theme_error = str(exc)
             self._log(f"主题包索引读取失败：{exc}", "ERROR")
@@ -853,7 +859,8 @@ class OnlineService:
             local_theme_error = str(exc)
             self._log(f"本地主题包索引不可用：{exc}", "WARNING")
         theme_error = cloud_theme_error
-        self._set_plan_theme(plan, cloud, local_theme, cloud_theme, theme_error)
+        self._set_plan_theme(plan, cloud, local_theme, cloud_theme, theme_error,
+                             cloud_raw=cloud_theme_raw)
         plan.theme_local_error = local_theme_error
         if local_theme_error and not (cloud.get("theme_index") or {}):
             # 本地索引坏了、云端是普通预设：同步时应移除坏索引。
@@ -918,9 +925,14 @@ class OnlineService:
             raise SourceError("当前版本无法同步这个预设：" + "；".join(plan.blocked))
         if getattr(plan, "_cloud_snapshot", None) is not None:
             fresh = self.check(ref, role="player", allow_cache=False, prefer_cache=False)
-            if (fresh._cloud_snapshot != plan._cloud_snapshot
-                    or fresh._local_snapshot != plan._local_snapshot):
-                raise SourceError("本地或云端内容在检查后发生变化，请重新检查再同步")
+            if (fresh.blocked or fresh.theme_error
+                    or fresh._cloud_snapshot != plan._cloud_snapshot
+                    or fresh._local_snapshot != plan._local_snapshot
+                    or fresh.theme_local_sha != plan.theme_local_sha
+                    or fresh.theme_cloud_sha != plan.theme_cloud_sha
+                    or fresh.theme_changed != plan.theme_changed
+                    or fresh.theme_removed != plan.theme_removed):
+                raise SourceError("本地、云端或主题包配置在检查后发生变化，请重新检查再同步")
         items = plan.selected_items(selection)
         theme_only = bool(plan.theme_changed or plan.theme_removed)
         if not items and not theme_only:
@@ -1035,8 +1047,9 @@ class OnlineService:
         try:
             os.makedirs(ref.path, exist_ok=True)
             temp = target + ".tmp"
+            raw = getattr(plan, "theme_cloud_raw", b"")
             with open(temp, "wb") as handle:
-                handle.write(themes_mod.dump_bytes(plan.theme_cloud))
+                handle.write(raw or themes_mod.dump_bytes(plan.theme_cloud))
                 handle.flush()
                 os.fsync(handle.fileno())
             os.replace(temp, target)
@@ -1901,16 +1914,17 @@ class OnlineService:
         theme_payload = None
         preserve_theme = False
         cloud_theme_ref = cloud.get("theme_index") or {}
-        if (local_theme is not None and (
-                plan.theme_changed or not cloud_theme_ref)):
+        if local_theme is not None:
             cloud_name = themes_mod.cloud_name(local_theme)
+            # 即使索引未变化也带上很小的本地副本：发布器发现云端引用文件
+            # 被外部删掉时能自愈，而不是把坏引用继续写给玩家。
             theme_payload = {
                 "path": cloud_name,
                 "data": themes_mod.dump_bytes(local_theme),
                 "ref": themes_mod.manifest_ref(local_theme, cloud_name),
             }
-        elif local_theme is not None and cloud_theme_ref:
-            preserve_theme = True
+            if not plan.theme_changed and cloud_theme_ref:
+                preserve_theme = True
         staging = paths.staging_dir(self.db_path, ref.name)
         shutil.rmtree(staging, ignore_errors=True)
         os.makedirs(staging, exist_ok=True)
@@ -1922,7 +1936,9 @@ class OnlineService:
                 selection=selection, version=version, notes=notes,
                 min_app=min_app, name=ref.name,
                 previous_generation=plan.cloud_generation,
-                previous_manifest=cloud if cloud.get("files") else None,
+                previous_manifest=cloud if (
+                    cloud.get("files") or cloud.get("theme_index")
+                    or cloud.get("generation")) else None,
                 theme_index=theme_payload, preserve_theme=preserve_theme,
                 on_item=on_item, on_progress=on_progress)
         finally:

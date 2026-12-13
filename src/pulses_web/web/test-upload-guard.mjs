@@ -92,9 +92,8 @@ try {
   await page.getByLabel('版本号', { exact: true }).fill('v1.0.0')
   await page.getByLabel('更新说明（可选）', { exact: true }).fill('guard test')
   const beforeWarn = (await remote()).calls.filter((item) => item.method === 'online.publish.new').length
-  await page.locator('.modal-card button.primary').click()
   await page.getByText('上传完成前不要启动 Minecraft。', { exact: false }).waitFor()
-  const continueButton = page.getByRole('button', { name: '继续上传', exact: true })
+  const continueButton = page.locator('.modal-card button.primary')
   assert.equal(await continueButton.isDisabled(), true)
   assert.equal((await remote()).calls.filter((item) => item.method === 'online.publish.new').length, beforeWarn)
   await page.getByLabel('我已完全退出 Minecraft，上传完成前不会启动游戏', { exact: false }).check()

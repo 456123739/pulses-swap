@@ -105,6 +105,7 @@ class Plan:
     theme_cloud_sha: str = ""
     theme_revision: int = 0
     theme_names: list[str] = field(default_factory=list)
+    theme_cloud_raw: bytes = b""
 
     # ---------- 统计 ----------
     def counts(self) -> dict[str, int]:

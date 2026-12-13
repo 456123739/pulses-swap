@@ -214,7 +214,8 @@ function Modal({ modal, onClose }) {
       setError('请先勾选“我已确认云端枪包没有被修改过”')
       return
     }
-    if (modal.kind === 'minecraft' && !minecraftAck) {
+    if ((modal.kind === 'minecraft' || (modal.kind === 'upload' && modal.minecraft))
+        && !minecraftAck) {
       setError('请先确认已完全退出 Minecraft，上传完成前不会启动游戏')
       return
     }
@@ -286,6 +287,18 @@ function Modal({ modal, onClose }) {
               <span className="pill">{modal.preset?.count ?? 0} 个枪包</span>
               <span className="pill">首次上传会初始化云端</span>
             </div>
+            {modal.minecraft && (
+              <>
+                <div className="mc-warning-box">
+                  <strong>⚠ 上传完成前不要启动 Minecraft。</strong>
+                  <p>上传时会把枪包从 tacz 收回数据库；游戏占用文件会导致上传失败，预设可能无法自动换回。</p>
+                </div>
+                <label className="repair-confirm">
+                  <input type="checkbox" checked={minecraftAck} onChange={(e) => setMinecraftAck(e.target.checked)} />
+                  我已完全退出 Minecraft，上传完成前不会启动游戏
+                </label>
+              </>
+            )}
             <label className="field"><span>云端文件夹 <Hint text="默认 /PulsesSwap/预设名；可以改成你想要的路径，例如 /PulsesSwap/我的整合包。" /></span>
               <input autoFocus value={cloudPath} onChange={(e) => setCloudPath(e.target.value)}
                 placeholder="/PulsesSwap/预设名" /></label>
@@ -362,7 +375,7 @@ function Modal({ modal, onClose }) {
         {error && <p className="modal-error" role="alert">{error}</p>}
         <div className="modal-actions">
           <button className="btn ghost" disabled={pending} onClick={requestClose}>取消</button>
-          <button className="btn primary" disabled={pending || (modal.kind === 'repair' && !repairAck) || (modal.kind === 'minecraft' && !minecraftAck)} onClick={submit}>{pending ? '处理中…' : (modal.confirm || '确定')}</button>
+          <button className="btn primary" disabled={pending || (modal.kind === 'repair' && !repairAck) || ((modal.kind === 'minecraft' || (modal.kind === 'upload' && modal.minecraft)) && !minecraftAck)} onClick={submit}>{pending ? '处理中…' : (modal.confirm || '确定')}</button>
         </div>
       </motion.div>
     </div>
@@ -1077,7 +1090,7 @@ function Home({ snap, actions, busy, publishNotes = '' }) {
               <div className="hero-title">
                 <h2>{selected ? selected.name : '选择一个预设'}</h2>
                 {selected?.group && <span className="pill group-pill">预设组 · {selected.theme_count} 个主题包</span>}
-                {selected && <span className={`pill ${selected.applied ? 'success' : ''}`}>{selected.applied ? (selected.applied_mode === 'themes' ? `已应用 · ${(selected.applied_themes || []).join(' + ') || '部分主题'}` : '已应用') : '待替换'}</span>}
+                {selected && <span className={`pill ${selected.applied ? 'success' : ''}`}>{selected.applied ? (selected.applied_mode === 'themes' ? `已应用 · ${(selected.applied_themes || []).join(' + ') || '部分主题'}` : selected.applied_mode === 'custom' ? '已应用 · 当前枪包子集' : '已应用') : '待替换'}</span>}
               </div>
               <p>{selected
                 ? (selected.group
@@ -2053,16 +2066,18 @@ export default function App() {
   }, [])
 
   const saveThemes = useCallback(async (themes) => {
-    if (!themeModal?.preset?.name) throw new Error('没有选中的预设')
+    const current = themeModalRef.current
+    if (!current?.preset?.name) throw new Error('没有选中的预设')
     const out = await invoke('preset.themes.save', {
-      name: themeModal.preset.name, themes,
+      name: current.preset.name, themes,
+      revision: current.data?.revision,
     })
     setSnap(out.state)
     setThemeModal((current) => current ? {
       ...current, data: out.group, loading: false, error: '',
     } : current)
     return out.group
-  }, [themeModal?.preset?.name])
+  }, [])
 
   const upgradeGroup = useCallback((item) => confirm('拆分成主题包',
     `把「${item.name}」升级为预设组？不会移动任何枪包；软件会自动创建「全部枪包」主题，之后可以再拆出其他主题包。`,
@@ -2242,22 +2257,15 @@ export default function App() {
     if (preset?.bound) { publishNew(name); return }        // 已绑定的走一键上传
     openModal({
       kind: 'upload', title: '上传到云端 · 首次初始化', preset,
+      minecraft: Boolean(preset?.applied),
       cloudPath: `/PulsesSwap/${name}`, version: preset?.version || 'v1.0.0', notes: '',
       confirm: '开始上传',
       onConfirm: async ({ cloud_path, version, notes }) => {
-        const run = () => startJob('online.publish.new',
+        await startJob('online.publish.new',
           { name, cloud_path, version, notes }, '上传到云端')
-        const target = (snap.presets || []).find((item) => item.name === name)
-        if (target?.applied) {
-          confirmMinecraft(`上传「${name}」前请退出 Minecraft`,
-            `上传时会把「${name}」的枪包从 tacz 收回数据库。请先完全退出游戏，上传完成后软件会自动换回。`,
-            run)
-          return false
-        }
-        await run()
       },
     })
-  }, [snap.presets, confirmMinecraft, startJob])
+  }, [snap.presets, startJob])
   const repairManifest = useCallback(async (name) => {
     if (busyRef.current) { showToast('上一个操作还在进行，等它结束再点', 'warning'); return }
     try {
@@ -2335,6 +2343,10 @@ export default function App() {
   }, [navigate, closeModal, applyPicker, themeModal])
 
   const switchRole = useCallback(async (role) => {
+    if (busyRef.current || directBusyRef.current) {
+      showToast('任务运行中，结束后才能切换身份', 'warning')
+      return
+    }
     if (role === snap.role || roleSwitchRef.current) return
     if (role === 'developer' && !snap.online.account?.label) {
       login()
@@ -2421,10 +2433,19 @@ export default function App() {
           {bridgeError && <div className="bridge-error">{bridgeError}</div>}
           {dnd && <div className="drop-overlay"><div className="drop-inner"><Icon name="download" size={28} /><h2>松手导入</h2><p>拖入整合包文件夹，自动定位 tacz</p></div></div>}
           <Toast toast={toast} onAction={(action) => {
-            if (action?.job) {
-              const { method, params, title } = action.job
-              startJob(method, params, title)
+            const job = action?.job
+            if (!job) return
+            const { method, params, title } = job
+            if (String(method).startsWith('online.publish')) {
+              const target = (snap.presets || []).find((item) => item.name === params?.name)
+              if (target?.applied) {
+                confirmMinecraft(`重试上传「${params.name}」前请退出 Minecraft`,
+                  '重试会再次收回枪包；请确认游戏已完全退出。',
+                  () => startJob(method, params, title))
+                return
+              }
             }
+            startJob(method, params, title)
           }} />
         </div>
         <footer className="statusbar">

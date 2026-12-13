@@ -93,7 +93,7 @@ class Api:
             "preset.themes.read": lambda p: self._controller.theme_details(
                 p["name"]),
             "preset.themes.save": lambda p: self._controller.save_themes(
-                p["name"], p.get("themes") or []),
+                p["name"], p.get("themes") or [], p.get("revision")),
             "preset.import": self._job("preset.import"),
             "preset.detach": lambda p: self._controller.detach_preset(p["name"]),
             "preset.open_import": lambda p: self._controller.open_import_folder(

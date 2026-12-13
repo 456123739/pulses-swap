@@ -831,7 +831,10 @@ class PresetManager:
             return {}
         actual = set(self._get_gunpacks_from_folder(Path(self.tacz_path)))
         if not self.is_group(name):
-            return {'mode': 'full', 'themes': [], 'inferred': True}
+            # 降级后的普通预设仍可能只是当前 tacz 子集；界面不能谎称完整。
+            all_names = set((info.get('gunpacks') or {}).keys())
+            mode = 'full' if actual == all_names else 'custom'
+            return {'mode': mode, 'themes': [], 'inferred': True}
         try:
             data = self.theme_index(name)
         except Exception:
@@ -947,7 +950,12 @@ class PresetManager:
             file_path.unlink()
         except OSError as exc:
             raise RuntimeError(f"删除主题包索引失败：{exc}")
-        self.theme_state.setdefault('presets', {}).pop(name, None)
+        states = self.theme_state.setdefault('presets', {})
+        if info.get('applied'):
+            states[name] = {'mode': 'custom', 'themes': [],
+                            'updated_at': int(time.time())}
+        else:
+            states.pop(name, None)
         self._write_theme_state()
         # 降级只删主题划分，不能把父索引交给“只扫 tacz”的逻辑：
         # 部分加载时未选枪包还在预设目录，直接重扫会缩水成子集。
@@ -976,7 +984,8 @@ class PresetManager:
             f"预设「{name}」已改回普通预设；tacz 与父索引保持完整", 'SUCCESS')
         return self.theme_details(name)
 
-    def save_themes(self, name: str, items: list[dict]) -> dict:
+    def save_themes(self, name: str, items: list[dict],
+                   expected_revision: int | None = None) -> dict:
         info = self.presets.get(name)
         if not info:
             raise ValueError("预设不存在")
@@ -987,7 +996,12 @@ class PresetManager:
         if not items:
             raise themes_mod.ThemeError(
                 "至少保留一个主题包；不想用主题包请点「改回普通预设」")
-        current = themes_mod.by_id(self.theme_index(name))
+        existing_index = self.theme_index(name)
+        if (expected_revision is not None
+                and int(existing_index.get('revision') or 0) != int(expected_revision)):
+            raise themes_mod.ThemeError(
+                "主题包已被其他操作更新，请关闭管理器后重新打开再修改")
+        current = themes_mod.by_id(existing_index)
         prepared: list[dict] = []
         for index, raw in enumerate(items):
             if not isinstance(raw, dict):
@@ -1203,7 +1217,7 @@ class PresetManager:
         if not preset_info or not self.tacz_path:
             return {'added': [], 'removed': [], 'modified': []}
         current = self._get_gunpacks_from_folder(self.tacz_path)
-        if self.is_group(preset_name):
+        if self._uses_merged_roots(preset_name):
             merged = self._get_gunpacks_from_folder(Path(preset_info['path']))
             merged.update(current)
             current = merged
@@ -1236,7 +1250,9 @@ class PresetManager:
             return []
         exclude = exclude or []
         items = [i for i in src_dir.iterdir()
-                 if i.name not in exclude and (only is None or i.name in only)]
+                 if i.name not in exclude
+                 and not (i.is_file() and themes_mod.is_metadata_name(i.name))
+                 and (only is None or i.name in only)]
         total = len(items)
         moved: list[str] = []
         for i, item in enumerate(items):
@@ -1314,7 +1330,7 @@ class PresetManager:
                          "ERROR")
             return False
         info["applied"] = False
-        self._update_preset_status(target, False)
+        self._update_preset_status(target, False, strict=True)
         self.current_preset = None
         self.save_cache()
         self.log.log(f"已把预设 '{preset_name}' 从 tacz 收回，准备更新",
@@ -1443,14 +1459,15 @@ class PresetManager:
                         f"{len(missing)} 个主题包枪包没能移入 tacz：{missing[:3]}")
             else:
                 remaining = [p.name for p in target_path.iterdir()
-                             if p.name not in metadata]
+                             if p.name not in metadata
+                             and not themes_mod.is_metadata_name(p.name)]
                 if remaining:
                     raise OSError(
                         f"{len(remaining)} 个枪包没能移入 tacz：{remaining[:3]}")
 
             phase = "done"
             target_preset['applied'] = True
-            self._update_preset_status(target_path, True)
+            self._update_preset_status(target_path, True, strict=True)
             self.current_preset = preset_name
             self._set_theme_state(
                 preset_name,
@@ -1523,23 +1540,37 @@ class PresetManager:
                 pass
             return False
 
-    def _update_preset_status(self, preset_path: Path, applied: bool):
+    def _update_preset_status(self, preset_path: Path, applied: bool,
+                              strict: bool = False) -> bool:
         try:
             index_file = preset_path / 'index.json'
             if not index_file.exists():
-                return
+                return True
             with open(index_file, 'r', encoding='utf-8') as f:
                 data = json.load(f)
             data['applied'] = applied
-            with open(index_file, 'w', encoding='utf-8') as f:
+            temp = index_file.with_name(index_file.name + '.tmp')
+            with open(temp, 'w', encoding='utf-8') as f:
                 json.dump(data, f, indent=2, ensure_ascii=False)
+                f.flush()
+                os.fsync(f.fileno())
+            os.replace(temp, index_file)
             for name, info in self.presets.items():
                 if Path(info['path']) == preset_path:
                     info['applied'] = applied
                     break
             self.save_cache()
+            return True
         except Exception as e:
             self.log.log(f"更新预设状态失败: {e}", 'ERROR')
+            if strict:
+                raise OSError(f"预设状态写盘失败：{e}") from e
+            return False
+
+    def _uses_merged_roots(self, preset_name: str) -> bool:
+        """部分加载（含降级后保留的自定义子集）必须合并父目录与 tacz。"""
+        return self.is_group(preset_name) or (
+            self.theme_state_of(preset_name).get('mode') == 'custom')
 
     def update_preset_index(self, preset_name: str, from_tacz: bool = False) -> bool:
         if preset_name not in self.presets:
@@ -1549,7 +1580,7 @@ class PresetManager:
         try:
             if from_tacz and self.tacz_path:
                 gunpacks = self._get_gunpacks_from_folder(self.tacz_path)
-                if self.is_group(preset_name):
+                if self._uses_merged_roots(preset_name):
                     # 部分加载时，未选中的枪包还留在父预设目录；只扫 tacz
                     # 会把父索引缩水成子集，造成下一次应用丢枪包。
                     tacz_count = len(gunpacks)

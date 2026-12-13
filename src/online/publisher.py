@@ -56,6 +56,10 @@ def cloud_name_for(entry: dict, name: str | None = None) -> str:
     return f"{stem}.pulses{ext}"
 
 
+class ManifestUncertain(SourceError):
+    """manifest 请求结果未知：可能已生效，绝不能按失败回滚枪包。"""
+
+
 @dataclass
 class PublishResult:
     ok: bool = False
@@ -68,6 +72,7 @@ class PublishResult:
     share_url: str = ""
     share_password: str = ""
     cancelled: bool = False
+    uncertain: bool = False
     manifest: dict = field(default_factory=dict)
 
     def summary(self) -> str:
@@ -150,6 +155,8 @@ class Publisher:
             result.failed.append(("", str(exc)))
             return result
 
+        self._batch_initial_ids = {str(row.get("id")) for row in cloud_list
+                                   if row.get("id") is not None}
         self._log(f"云端目录已有 {len(cloud_list)} 个文件", "INFO", verbose=True)
         total_bytes = sum(int(i.size or 0) for i in uploads)
         self._log(f"本次计划上传 {len(uploads)} 个、删除 {len(deletes)} 个，"
@@ -240,8 +247,13 @@ class Publisher:
             return result
 
         theme_ref = None
-        if theme_index is None and preserve_theme:
-            theme_ref = ((previous_manifest or {}).get("theme_index") or None)
+        if preserve_theme:
+            existing_ref = ((previous_manifest or {}).get("theme_index") or None)
+            existing_path = str((existing_ref or {}).get("path") or "").lower()
+            if existing_path and existing_path in cloud_files:
+                # 云端索引文件确实存在才复用；否则继续上传本地副本自愈。
+                theme_ref = existing_ref
+                theme_index = None
         if theme_index:
             self._check_cancel()
             theme_name = str(theme_index.get("path") or "")
@@ -303,9 +315,17 @@ class Publisher:
             saved_manifest = self._upload_manifest(
                 manifest, folder_id, pack_dir, cloud_files,
                 previous_manifest=previous_manifest, cloud_list=cloud_list)
+        except ManifestUncertain as exc:
+            # 不能删本次上传：新清单可能已引用它们。
+            result.failed.append((MANIFEST_NAME, str(exc)))
+            result.uncertain = True
+            self._log(
+                "manifest 结果未确认：本次上传的枪包已保留，请稍后重新检查再发布",
+                "ERROR")
+            return result
         except (OnlineError, OSError) as exc:
             result.failed.append((MANIFEST_NAME, str(exc)))
-            self._log(f"上传 manifest 失败，已尝试恢复旧 manifest：{exc}", "ERROR")
+            self._log(f"上传 manifest 失败，旧 manifest 保持可用：{exc}", "ERROR")
             self._drop_uploads(uploaded_ids)
             return result
 
@@ -426,7 +446,9 @@ class Publisher:
                 retryable = isinstance(exc, NetworkError) or any(
                     key in text for key in ("请刷新", "频繁", "稍后", "超时",
                                             "timed out", "timeout"))
-                adopted = self._adopt_uploaded_candidate(item, folder_id)
+                adopted = (self._adopt_uploaded_candidate(
+                    item, folder_id, pack_dir)
+                    if isinstance(exc, NetworkError) else None)
                 if adopted is not None:
                     self._log(
                         f"上传响应不确定，但云端已有同名文件，已接管：{adopted['name']}",
@@ -445,7 +467,7 @@ class Publisher:
         raise last_error or SourceError("批量上传失败")
 
     def _adopt_uploaded_candidate(self, item: diff.DiffItem,
-                                  folder_id: int) -> dict | None:
+                                  folder_id: int, pack_dir: str) -> dict | None:
         """超时重试前先看服务端是否已经收到了这个文件。
 
         蓝奏同名会自动改名（``name (1).zip`` 等），所以按“期望文件名前缀 +
@@ -459,14 +481,72 @@ class Publisher:
             return None
         stem = os.path.splitext(expected_name)[0]
         expected_size = int(item.size or 0)
+        packed_sha256 = str(entry.get("packed_sha256") or "").lower()
+        if not packed_sha256:
+            try:
+                packed_path = self._prepare_upload(entry, pack_dir, expected_name)
+                packed_sha256 = hashing.sha256_file(packed_path,
+                                                    should_stop=self.cancel)
+            except (OSError, SourceError):
+                packed_sha256 = ""
         for row in listing:
             name = str(row.get("name") or "")
-            # 云端文件名本身带内容指纹（<stem>.<sha8>.ext），名字匹配已经是
-            # 强标识；列表里的 size 只有 "0.1 K" 这种精度，不能拿来做精确比较。
+            ident = row.get("id")
+            # 必须是本次发布开始后才出现的新 ID；不能把原有同指纹旧文件
+            # 当成“本次上传成功”。只接管本次网络歧义产生的新文件。
+            if ident is None or str(ident) in getattr(self, "_batch_initial_ids", set()):
+                continue
             if name.lower() == expected_name.lower() or name.startswith(stem + " ("):
-                return {"id": row.get("id"), "name": name,
-                        "size": expected_size, "adopted": True}
+                verdict = self._verify_remote_candidate(folder_id, row, packed_sha256)
+                if verdict is False:
+                    continue
+                if verdict is None:
+                    # 分享页尚未刷新/不可读时，用“内容指纹文件名 + 本批新 ID”
+                    # 作为次级证明；两者同时满足才接管。
+                    fingerprint = str((entry.get("sha256") or ""))[:8].lower()
+                    if not fingerprint or fingerprint not in name.lower():
+                        self._log(
+                            f"云端候选无法验证内容且文件名不含指纹，拒绝接管：{name}",
+                            "WARNING")
+                        continue
+                    self._log(
+                        f"云端候选内容暂不可读，按新 ID + 内容指纹接管：{name}",
+                        "WARNING")
+                return {"id": ident, "name": name,
+                        "size": expected_size, "packed_sha256": packed_sha256,
+                        "adopted": True}
         return None
+
+    def _verify_remote_candidate(self, folder_id: int, row: dict,
+                                 expected_sha256: str) -> bool | None:
+        """超时后接管前，实际下载候选并比对本次上传字节的 sha256。
+
+        返回 True=一致、False=确定不一致、None=暂时无法验证（分享页未刷新等）。
+        """
+        if not expected_sha256:
+            return None
+        import tempfile
+        from .provider_lanzou import LanzouShare
+        temp_path = ""
+        try:
+            share_info = self.account.folder_share(folder_id)
+            share = LanzouShare(str(share_info.get("url") or ""),
+                                str(share_info.get("password") or ""))
+            fd, temp_path = tempfile.mkstemp(prefix="pulses-adopt-", suffix=".zip")
+            os.close(fd)
+            share.download(str(row.get("file_id") or row.get("id")), temp_path,
+                           raw_id=row.get("raw_id"))
+            actual = hashing.sha256_file(temp_path, should_stop=self.cancel)
+            return actual.lower() == expected_sha256.lower()
+        except (OnlineError, OSError) as exc:
+            self._log(f"云端候选内容暂时无法校验：{exc}", "WARNING")
+            return None
+        finally:
+            if temp_path:
+                try:
+                    os.unlink(temp_path)
+                except OSError:
+                    pass
 
     def _upload_one(self, item: diff.DiffItem, folder_id: int, pack_dir: str,
                     base_done: int, total_bytes: int, on_progress) -> dict:
@@ -612,8 +692,12 @@ class Publisher:
             info = self._find_new_manifest(folder_id, size, old_ids)
             if info is None:
                 self._log(
-                    f"新 manifest 上传失败且云端未发现新副本，旧清单保持不动：{exc}",
+                    f"新 manifest 上传结果不确定，旧清单保持不动：{exc}",
                     "ERROR")
+                if isinstance(exc, NetworkError):
+                    raise ManifestUncertain(
+                        "manifest 上传结果未确认：网络中断，可能已生效",
+                        detail=str(exc)) from exc
                 raise
             self._log(
                 f"manifest 上传响应不确定，但云端已有新副本，已接管：{info['name']}",
