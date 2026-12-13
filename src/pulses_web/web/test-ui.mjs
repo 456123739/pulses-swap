@@ -3,7 +3,7 @@ import fs from 'node:fs'
 import assert from 'node:assert'
 
 const state = {
-  revision: 7, version: '3.4.3', role: 'developer',
+  revision: 7, version: '3.4.4', role: 'developer',
   pack: { path: 'D:\\Games\\Minecraft\\PCL\\.minecraft\\versions\\1.20.1-Fabric', name: '1.20.1-Fabric', tacz: 'D:\\Games\\Minecraft\\PCL\\.minecraft\\versions\\1.20.1-Fabric\\tacz', loaded: true },
   presets: [
     { name: '默认枪包', version: 'v1.2.0', applied: true, count: 18, path: '', bound: true, pending: 0, extra: 0, needs_update: false, checked_at: 0, check_summary: '' },
@@ -190,8 +190,9 @@ assert.ok(Math.abs(parseFloat(await page.locator('.sidebar').evaluate(el => getC
 await page.waitForFunction(() => {
   const el = document.querySelector('.app')
   return el && Math.abs(parseFloat(getComputedStyle(el).gridTemplateColumns.split(' ')[0]) - 200) < 2
-}, null, { timeout: 2500 })
-assert.ok(Math.abs(parseFloat(await page.locator('.app').evaluate(el => getComputedStyle(el).gridTemplateColumns.split(' ')[0])) - 200) < 2, '布局列宽异常')
+}, null, { timeout: 2500, polling: 50 }).catch(() => {
+  throw new Error('布局列宽异常：侧栏已展开但主布局列未同步')
+})
 await page.screenshot({ path: '/tmp/web_shots_webui/02-sidebar.png' })
 await page.mouse.move(640, 450)
 await page.waitForFunction(() => {
