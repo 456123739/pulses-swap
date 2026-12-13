@@ -49,13 +49,7 @@ class UploadAmbiguityTests(unittest.TestCase):
             entries = hashing.scan_local(str(root))
             plan = diff.compare(entries, {"files": []}, role="developer")
             publisher = Publisher(_AmbiguousAccount(account),
-                                  str(base / "staging"), str(root), log=print)
-            orig_verify = publisher._verify_remote_candidate
-            def verify(folder, row, expected):
-                out = orig_verify(folder, row, expected)
-                print("VERIFY", row, expected, out)
-                return out
-            publisher._verify_remote_candidate = verify
+                                  str(base / "staging"), str(root))
             result = publisher.publish(
                 folder_id=folder, plan=plan, entries=entries,
                 selection=diff.selection_of(plan), version="v1")
