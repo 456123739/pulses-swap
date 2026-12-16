@@ -57,6 +57,15 @@ class SyncCleanSettingTest(unittest.TestCase):
         data = json.loads((self.db / ".settings.json").read_text("utf-8"))
         self.assertTrue(data["advanced_actions"])
 
+    def test_minimal_mode_defaults_on_and_saves(self):
+        settings = self._load()
+        self.assertTrue(settings.minimal_mode)
+        settings.minimal_mode = False
+        self.assertTrue(settings.save())
+        data = json.loads((self.db / ".settings.json").read_text("utf-8"))
+        self.assertFalse(data["minimal_mode"])
+        self.assertFalse(self._load().minimal_mode)
+
     def test_toggle_marks_explicit_and_saves(self):
         settings = self._load()
         settings.online_sync_clean = False

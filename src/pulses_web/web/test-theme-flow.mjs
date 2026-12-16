@@ -84,6 +84,13 @@ try {
   assert.equal(seeded.status, 200)
   await page.getByRole('button', { name: '刷新', exact: true }).click()
   await page.locator('.gunpack-row', { hasText: 'gamma.zip' }).waitFor()
+  // 默认极简模式下不显示主题包；本用例先关闭极简模式来验证完整主题流程
+  await page.locator('.nav-item').nth(2).click()
+  const minimalSwitch = page.getByRole('switch', { name: '极简模式', exact: true })
+  assert.equal(await minimalSwitch.getAttribute('aria-checked'), 'true', '极简模式默认应开启')
+  await minimalSwitch.click()
+  await page.waitForFunction(() => document.querySelector('[aria-label="极简模式"]')?.getAttribute('aria-checked') === 'false')
+  await page.locator('.nav-item').nth(0).click()
   // 升级为预设组
   await page.getByTestId('upgrade-group').click()
   await page.locator('.modal-card button.primary').click()

@@ -51,6 +51,17 @@ class ReviewGuardTests(unittest.TestCase):
         self.assertFalse(self.pm.apply_preset("预设", full=True))
         self.assertFalse(self.pm.presets["预设"]["applied"])
 
+    def test_minimal_full_apply_ignores_broken_theme_index(self):
+        self.pm.upgrade_group("预设")
+        (self.dir / themes.FILENAME).write_text("{broken", encoding="utf-8")
+        self.assertTrue(self.pm.apply_preset("预设", full=True))
+        self.assertEqual({p.name for p in self.tacz.iterdir()},
+                         {"a.zip", "b.zip", "c.zip"})
+        self.assertTrue(self.pm.update_preset_index("预设", from_tacz=True))
+        index = json.loads((self.dir / "index.json").read_text(encoding="utf-8"))
+        self.assertEqual(set(index["gunpacks"]), {"a.zip", "b.zip", "c.zip"})
+        self.assertEqual(self.pm.theme_state_of("预设").get("mode"), "full")
+
     def test_theme_backup_not_treated_as_gunpack(self):
         self.pm.upgrade_group("预设")
         (self.dir / (themes.BACKUP_PREFIX + "x.json")).write_text("{}", encoding="utf-8")

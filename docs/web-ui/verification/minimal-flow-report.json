@@ -1,0 +1,106 @@
+{
+  "synthetic": true,
+  "steps": [
+    {
+      "method": "pack.open",
+      "params": {
+        "path": "/tmp/pulses-ui-synthetic-gujc_bfd/模拟整合包_非真实账号"
+      },
+      "terminal": "job.done"
+    },
+    {
+      "operation": "default minimal on",
+      "checked": true
+    },
+    {
+      "method": "preset.apply",
+      "params": {
+        "name": "极简预设",
+        "themes": [
+          "th_42d010ce"
+        ],
+        "full": false
+      },
+      "terminal": "job.done"
+    },
+    {
+      "operation": "partial before minimal",
+      "params": {
+        "name": "极简预设",
+        "themes": [
+          "th_42d010ce"
+        ],
+        "full": false
+      },
+      "tacz": [
+        "alpha.zip"
+      ]
+    },
+    {
+      "method": "online.publish.new",
+      "params": {
+        "name": "极简预设",
+        "cloud_path": "/PulsesSwap/极简预设",
+        "version": "v1.0.0",
+        "notes": ""
+      },
+      "terminal": "job.done"
+    },
+    {
+      "operation": "minimal ui hides theme controls"
+    },
+    {
+      "method": "online.sync.auto",
+      "params": {
+        "name": "极简预设",
+        "full": true
+      },
+      "terminal": "job.done"
+    },
+    {
+      "operation": "minimal sync restores full group",
+      "tacz": [
+        "alpha.zip",
+        "beta.zip",
+        "gamma.zip"
+      ]
+    },
+    {
+      "method": "preset.apply",
+      "params": {
+        "name": "极简预设",
+        "full": true
+      },
+      "terminal": "job.done"
+    },
+    {
+      "operation": "minimal group direct replace",
+      "params": {
+        "name": "极简预设",
+        "full": true
+      }
+    },
+    {
+      "operation": "minimal persists after reload"
+    },
+    {
+      "method": "online.publish.auto",
+      "params": {
+        "name": "极简预设",
+        "notes": "",
+        "full": true
+      },
+      "terminal": "job.done"
+    },
+    {
+      "operation": "minimal publish restores full group",
+      "params": {
+        "name": "极简预设",
+        "notes": "",
+        "full": true
+      }
+    }
+  ],
+  "ok": true,
+  "pageErrors": []
+}

@@ -400,23 +400,28 @@ class Api:
                                            name, selection, ctx))
             elif method == "online.sync.auto":
                 name = params.get("name", "")
+                full = bool(params.get("full"))
                 job = self._jobs.submit("一键更新",
                                        lambda ctx: self._controller.sync_auto(
-                                           name, ctx))
+                                           name, ctx, full=full))
             elif method == "online.publish.auto":
                 name = params.get("name", "")
                 notes = params.get("notes") or ""
+                full = bool(params.get("full"))
                 job = self._jobs.submit("一键发布",
                                        lambda ctx: self._controller.publish_auto(
-                                           name, ctx, notes=notes))
+                                           name, ctx, notes=notes, full=full))
             elif method == "online.sync.all":
+                full = bool(params.get("full"))
                 job = self._jobs.submit("一键更新全部",
-                                       lambda ctx: self._controller.sync_all_auto(ctx))
+                                       lambda ctx: self._controller.sync_all_auto(
+                                           ctx, full=full))
             elif method == "online.publish.all":
                 notes = params.get("notes") or ""
+                full = bool(params.get("full"))
                 job = self._jobs.submit("一键发布全部",
                                        lambda ctx: self._controller.publish_all_auto(
-                                           ctx, notes=notes))
+                                           ctx, notes=notes, full=full))
             elif method == "online.publish.new":
                 name = params.get("name", "")
                 cloud_path = params.get("cloud_path") or ""

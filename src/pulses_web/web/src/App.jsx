@@ -503,7 +503,7 @@ function actionCount(item, role) {
 }
 
 // 根据当前状态给出"下一步该做什么"，用户不用自己判断。
-function nextStepOf(snap) {
+function nextStepOf(snap, minimal = false) {
   if (!snap.pack.loaded) {
     return { tone: 'todo', title: '第 1 步：定位整合包', text: '把整合包文件夹拖进窗口，或点「选择整合包」。软件会自动找到里面的 tacz。', cta: '选择整合包', action: 'pick' }
   }
@@ -537,7 +537,7 @@ function nextStepOf(snap) {
     if (extra > 0) {
       return { tone: 'warn', title: `云端有多余 ${extra} 项`, text: '一键上传不会删除云端多余文件；需要的话可在「云端文件」里单独处理。', cta: '', action: '' }
     }
-    if (selected.theme_changed || selected.theme_removed) {
+    if (!minimal && (selected.theme_changed || selected.theme_removed)) {
       return { tone: 'todo', title: '主题包配置有更新', text: '枪包没有变化，但主题包名称、说明或勾选变了；一键上传只会更新主题包索引。', cta: '上传主题包', action: 'publishAuto' }
     }
     return { tone: 'done', title: '云端已是最新', text: '刚刚检查过，没有差异；有改动时这里会提示。', cta: '', action: '' }
@@ -551,7 +551,7 @@ function nextStepOf(snap) {
   if (pending + extra > 0) {
     return { tone: 'todo', title: `有 ${pending + extra} 项可以处理`, text: '点「一键更新」，只下载有变化的枪包；已替换的预设会自动收回再换回去。', cta: '一键更新', action: 'sync' }
   }
-  if (selected.theme_changed || selected.theme_removed) {
+  if (!minimal && (selected.theme_changed || selected.theme_removed)) {
     return { tone: 'todo', title: '主题包配置有更新', text: '云端更新了主题包划分；一键更新会安装新索引，并按原来的主题选择重新应用。', cta: '一键更新', action: 'sync' }
   }
   if (!selected.applied) {
@@ -598,8 +598,9 @@ function GunpackLegend({ summary, role, bound }) {
   )
 }
 
-function PresetRow({ item, selected, role, busy, onSelect, onRename, onDelete, onDetails, onUpdate }) {
+function PresetRow({ item, selected, role, busy, onSelect, onRename, onDelete, onDetails, onUpdate, minimal = false }) {
   const pending = actionCount(item, role)
+  const needsUpdate = Boolean(item.needs_update) && (!minimal || pending > 0)
   const updateWord = role === 'developer' ? '上传' : '更新'
   const accent = presetAccent(item.name)
   const [menuOpen, setMenuOpen] = useState(false)
@@ -639,7 +640,7 @@ function PresetRow({ item, selected, role, busy, onSelect, onRename, onDelete, o
         {item.applied && <span className="pill success">已应用</span>}
         {item.bound && (
           <button className="mini-btn" data-testid={`preset-update-${item.name}`}
-            data-quiet={!item.needs_update || undefined}
+            data-quiet={!needsUpdate || undefined}
             title={item.check_summary || (item.checked_at ? '已是最新' : '还没检查过，点一下会检查并更新')}
             disabled={busy}
             onClick={(e) => { e.stopPropagation(); onUpdate(item) }}>
@@ -656,9 +657,9 @@ function PresetRow({ item, selected, role, busy, onSelect, onRename, onDelete, o
       </div>
       <span className="preset-meta" title={item.check_summary || ''}>
         {item.version || 'v1.0.0'} · {item.count || 0} 个枪包
-        {item.group ? ` · ${item.theme_count || 0} 个主题包` : ''}
+        {item.group && !minimal ? ` · ${item.theme_count || 0} 个主题包` : ''}
         {item.last_op && item.last_op.ok === false ? ` · 上次失败：${item.last_op.message || '查看日志'}`
-          : item.needs_update && item.check_summary ? ` · ${item.check_summary}` : ''}
+          : needsUpdate && item.check_summary ? ` · ${item.check_summary}` : ''}
       </span>
       <AnimatePresence initial={false}>
         {menuOpen && (
@@ -679,7 +680,7 @@ function PresetRow({ item, selected, role, busy, onSelect, onRename, onDelete, o
   )
 }
 
-function PresetItemRow({ item, selected, role, busy, onSelect, onRename, onDelete, onDetails, onUpdate }) {
+function PresetItemRow({ item, selected, role, busy, onSelect, onRename, onDelete, onDetails, onUpdate, minimal = false }) {
   const controls = useDragControls()
   return (
     <Reorder.Item value={item.name} as="div" className="preset-item"
@@ -690,7 +691,7 @@ function PresetItemRow({ item, selected, role, busy, onSelect, onRename, onDelet
         onPointerDown={(e) => { e.preventDefault(); controls.start(e) }}>⠿</button>
       <PresetRow item={item} selected={selected} role={role} busy={busy}
         onSelect={onSelect} onRename={onRename} onDelete={onDelete}
-        onDetails={onDetails} onUpdate={onUpdate} />
+        onDetails={onDetails} onUpdate={onUpdate} minimal={minimal} />
     </Reorder.Item>
   )
 }
@@ -940,6 +941,7 @@ function ThemePicker({ preset, data, busy, onClose, onApply }) {
 function Home({ snap, actions, busy, publishNotes = '' }) {
   const selected = snap.presets.find((p) => p.name === snap.selected)
   const animations = snap.settings?.animations !== false
+  const minimal = snap.settings?.minimal_mode !== false
   const [celebrate, setCelebrate] = useState(false)
   const wasApplied = useRef(Boolean(selected?.applied))
   const lastName = useRef(selected?.name)
@@ -984,7 +986,7 @@ function Home({ snap, actions, busy, publishNotes = '' }) {
     if (!snap.recent?.length) { openPack(); return }
     setRecentOpen((open) => !open)
   }
-  const nextStep = nextStepOf(snap)
+  const nextStep = nextStepOf(snap, minimal)
   const runNext = (action) => {
     if (action === 'pick') openPack()
     else if (action === 'create') actions.prompt('新建预设', '名称', '', (v) => actions.createPreset(v))
@@ -1089,15 +1091,15 @@ function Home({ snap, actions, busy, publishNotes = '' }) {
               <span className="eyebrow">SELECTED PRESET</span>
               <div className="hero-title">
                 <h2>{selected ? selected.name : '选择一个预设'}</h2>
-                {selected?.group && <span className="pill group-pill">预设组 · {selected.theme_count} 个主题包</span>}
-                {selected && <span className={`pill ${selected.applied ? 'success' : ''}`}>{selected.applied ? (selected.applied_mode === 'themes' ? `已应用 · ${(selected.applied_themes || []).join(' + ') || '部分主题'}` : selected.applied_mode === 'custom' ? '已应用 · 当前枪包子集' : '已应用') : '待替换'}</span>}
+                {selected?.group && !minimal && <span className="pill group-pill">预设组 · {selected.theme_count} 个主题包</span>}
+                {selected && <span className={`pill ${selected.applied ? 'success' : ''}`}>{selected.applied ? (minimal ? '已应用' : (selected.applied_mode === 'themes' ? `已应用 · ${(selected.applied_themes || []).join(' + ') || '部分主题'}` : selected.applied_mode === 'custom' ? '已应用 · 当前枪包子集' : '已应用')) : '待替换'}</span>}
               </div>
               <p>{selected
-                ? (selected.group
+                ? (selected.group && !minimal
                   ? '这是预设组。可以只加载几个主题包，也可以完整加载全部枪包；替换前会再确认一次。'
                   : (selected.applied ? '这个预设已经写入整合包。需要恢复枪包时，可以重新替换。' : '把预设里的枪包写入当前整合包，替换前会再确认一次。'))
                 : '从左侧预设列表选一个，再执行替换。'}</p>
-              {selected?.themes_outdated && <p className="auto-note warning-note">主题包已修改，重新应用后生效。<button className="text-btn" onClick={() => actions.apply(selected)}>重新应用</button></p>}
+              {!minimal && selected?.themes_outdated && <p className="auto-note warning-note">主题包已修改，重新应用后生效。<button className="text-btn" onClick={() => actions.apply(selected)}>重新应用</button></p>}
               <div className="hero-facts">
                 <span><b>{selected?.version || '—'}</b> 版本</span>
                 <span><b>{selected?.count ?? 0}</b> 个枪包</span>
@@ -1115,7 +1117,7 @@ function Home({ snap, actions, busy, publishNotes = '' }) {
                 : <button className="btn hero-primary" disabled={!selected || busy || (selected?.count ?? 0) === 0}
                     title={(selected?.count ?? 0) === 0 ? '先导入枪包，再替换' : undefined}
                     onClick={() => selected && actions.apply(selected)}>
-                    <Icon name="check" size={21} />{selected?.group ? '选择主题包替换' : '一键替换'}
+                    <Icon name="check" size={21} />{selected?.group && !minimal ? '选择主题包替换' : '一键替换'}
                     <Hint text="把这个预设里的枪包写进整合包的 tacz。替换前会再确认一次，不会动别的文件。" />
                   </button>}
               {snap.role === 'player' ? <>
@@ -1180,7 +1182,7 @@ function Home({ snap, actions, busy, publishNotes = '' }) {
               <Reorder.Group axis="y" values={snap.presets.map((p) => p.name)}
                 onReorder={(order) => actions.reorderPresets(order)} className="preset-list" as="div">
                 {snap.presets.length === 0 ? <p className="muted pad">还没有预设</p> : snap.presets.map((p) => (
-                  <PresetItemRow key={p.name} item={p} selected={p.name === snap.selected} role={snap.role} busy={busy}
+                  <PresetItemRow key={p.name} item={p} selected={p.name === snap.selected} role={snap.role} busy={busy} minimal={minimal}
                     onSelect={actions.select} onRename={actions.rename} onDelete={actions.delete}
                     onDetails={actions.presetDetails}
                     onUpdate={(item) => (snap.role === 'developer' ? actions.publishAuto(item.name) : actions.syncAuto(item.name))} />
@@ -1196,12 +1198,12 @@ function Home({ snap, actions, busy, publishNotes = '' }) {
               {selected ? <>
                 <div className="detail-row"><span>版本</span><strong>{selected.version}</strong>
                   <button className="text-btn" disabled={busy} onClick={() => actions.prompt('修改版本号', '版本号', selected.version, (v) => actions.saveVersion(selected.name, v))}>修改</button></div>
-                <div className="detail-row"><span>主题包</span>
+                {!minimal && <div className="detail-row"><span>主题包</span>
                   {selected.group
                     ? <><strong>{selected.theme_count} 个</strong><button className="text-btn" data-testid="manage-themes" disabled={busy || Boolean(selected.theme_error)} onClick={() => actions.manageThemes(selected)}>管理主题包</button></>
                     : <><strong className="muted">未拆分</strong><button className="text-btn" data-testid="upgrade-group" disabled={busy || !(selected.count > 0)} onClick={() => actions.upgradeGroup(selected)}>拆分成主题包</button></>}
-                </div>
-                {selected.theme_error && <p className="auto-note warning-note">主题包索引不可用：{selected.theme_error}
+                </div>}
+                {!minimal && selected.theme_error && <p className="auto-note warning-note">主题包索引不可用：{selected.theme_error}
                   <button className="text-btn" onClick={() => actions.removeBrokenThemes(selected)}>移除索引并改回普通预设</button></p>}
                 <div className="detail-row"><span>枪包</span>
                   <button className="text-btn" data-testid="import-gunpacks" disabled={busy}
@@ -1244,7 +1246,7 @@ function Home({ snap, actions, busy, publishNotes = '' }) {
                           <i className="gp-dot" />
                           <Icon name="folder" size={15} />
                           <span className="gp-name">{g.name}</span>
-                          {(g.themes || []).length > 0 && <span className="gp-theme">{g.themes.join(' · ')}</span>}
+                          {!minimal && (g.themes || []).length > 0 && <span className="gp-theme">{g.themes.join(' · ')}</span>}
                           <span className="muted">{g.type || 'zip'}</span>
                           {g.status
                             ? <span className="gp-badge" data-kind={g.status}>{statusLabel(g.status, snap.role)}</span>
@@ -1275,6 +1277,7 @@ function Home({ snap, actions, busy, publishNotes = '' }) {
 
 function Manage({ snap, actions, busy, tab = 'overview', onTab, publishNotes = '', setPublishNotes = () => {} }) {
   const animations = snap.settings?.animations !== false
+  const minimal = snap.settings?.minimal_mode !== false
   const advanced = snap.settings?.advanced_actions === true
   const [url, setUrl] = useState(snap.online.binding?.url || '')
   const [password, setPassword] = useState(snap.online.binding?.password || '')
@@ -1331,11 +1334,13 @@ function Manage({ snap, actions, busy, tab = 'overview', onTab, publishNotes = '
         <div className="publish-rail-list">
           {snap.presets.map((p) => {
             const failed = p.last_op && p.last_op.ok === false
+            const pendingCount = actionCount(p, snap.role)
+            const needs = Boolean(p.needs_update) && (!minimal || pendingCount > 0)
             const label = failed ? '上次失败' : !p.bound ? '未绑定'
-              : (p.theme_changed || p.theme_removed) ? '主题包待同步'
-              : p.needs_update ? `待处理 ${actionCount(p, snap.role)}`
+              : (!minimal && (p.theme_changed || p.theme_removed)) ? '主题包待同步'
+              : needs ? `待处理 ${pendingCount}`
               : p.checked_at ? '已同步' : '未检查'
-            const tone = failed ? 'danger' : !p.bound ? '' : p.needs_update ? 'warning'
+            const tone = failed ? 'danger' : !p.bound ? '' : needs ? 'warning'
               : p.checked_at ? 'success' : ''
             return (
               <button key={p.name} className={`publish-preset ${p.name === snap.selected ? 'active' : ''}`}
@@ -1380,7 +1385,7 @@ function Manage({ snap, actions, busy, tab = 'overview', onTab, publishNotes = '
           {!advanced && isDeveloper && <p className="auto-note">版本号会自动在当前版本上 +1，说明写「一键发布 · 上传 N 项」。想自己写？<button className="text-btn" onClick={() => actions.updateSettings({ advanced_actions: true })}>打开高级操作</button></p>}
           {advanced ? <div className="plan-cta">
             {!isDeveloper
-              ? <button className="btn primary plan-primary" disabled={!selected || !selectedPaths.size || busy || plan?.offline || (selected?.group && selected?.applied)} title={selected?.group && selected?.applied ? '预设组已应用：请用一键更新自动收回并恢复主题选择，或先在详情里收回' : undefined} onClick={() => actions.sync(selected.name, [...selectedPaths])}>同步选中</button>
+              ? <button className="btn primary plan-primary" disabled={!selected || !selectedPaths.size || busy || plan?.offline || (selected?.group && selected?.applied)} title={selected?.group && selected?.applied ? (minimal ? '预设已应用：请用一键更新自动收回并重新替换，或先在详情里收回' : '预设组已应用：请用一键更新自动收回并恢复主题选择，或先在详情里收回') : undefined} onClick={() => actions.sync(selected.name, [...selectedPaths])}>同步选中</button>
               : snap.publish_ready
               ? <button className="btn primary plan-primary" disabled={busy || plan?.offline} onClick={() => actions.publish(selected.name, publishVersion || selected.version, publishNotes, [...selectedPaths])}>发布选中</button>
               : <button className="btn primary plan-primary" disabled={busy || !selected} onClick={() => actions.publishPlan(selected.name)}>生成发布计划</button>}
@@ -1468,8 +1473,8 @@ function Manage({ snap, actions, busy, tab = 'overview', onTab, publishNotes = '
       <section className="card recent-ops">
         <div className="card-head"><div><span className="eyebrow">ACTIVITY</span><h2>最近操作</h2></div>
           <div className="button-row">
-            <span className={`pill ${snap.presets.some((p) => p.last_op && p.last_op.ok === false) ? 'warning' : ''}`}>
-              {snap.presets.filter((p) => p.needs_update || (p.last_op && p.last_op.ok === false)).length} 个预设待处理</span>
+            <span className={`pill ${snap.presets.some((p) => (p.last_op && p.last_op.ok === false) || (p.needs_update && (!minimal || actionCount(p, snap.role) > 0))) ? 'warning' : ''}`}>
+              {snap.presets.filter((p) => (p.last_op && p.last_op.ok === false) || (p.needs_update && (!minimal || actionCount(p, snap.role) > 0))).length} 个预设待处理</span>
             <button className="text-btn" onClick={() => actions.navigate('log')}>查看日志</button>
           </div></div>
         {snap.presets.filter((p) => p.last_op).length === 0
@@ -1494,11 +1499,11 @@ function Manage({ snap, actions, busy, tab = 'overview', onTab, publishNotes = '
             <button className="pct-name" onClick={() => actions.select(p.name)} title={p.name}>{p.name}</button>
             <span className="muted">{p.version || 'v1.0.0'}</span>
             <span><span className={`pill ${p.last_op && p.last_op.ok === false ? 'danger'
-              : !p.bound ? '' : p.needs_update ? 'warning' : p.checked_at ? 'success' : ''}`}>
+              : !p.bound ? '' : (p.needs_update && (!minimal || actionCount(p, snap.role) > 0)) ? 'warning' : p.checked_at ? 'success' : ''}`}>
               {p.last_op && p.last_op.ok === false ? '上次失败'
                 : !p.bound ? '未绑定'
-                : (p.theme_changed || p.theme_removed) ? '主题包待同步'
-                : p.needs_update ? `待处理 ${actionCount(p, snap.role)}`
+                : (!minimal && (p.theme_changed || p.theme_removed)) ? '主题包待同步'
+                : (p.needs_update && (!minimal || actionCount(p, snap.role) > 0)) ? `待处理 ${actionCount(p, snap.role)}`
                 : p.checked_at ? '已同步' : '未检查'}</span></span>
             <span className="muted pct-summary">{p.last_op && p.last_op.ok === false
               ? (p.last_op.message || '查看日志') : (p.check_summary || (p.checked_at ? '已检查' : '未检查'))}</span>
@@ -1567,7 +1572,7 @@ function Manage({ snap, actions, busy, tab = 'overview', onTab, publishNotes = '
           {(snap.online.binding?.history || []).length === 0
             ? <p className="muted pad">还没有发布记录</p>
             : (snap.online.binding.history || []).slice(0, 4).map((h, i) =>
-              <div className="history-row" key={i}><strong>{h.version || 'v—'}</strong><span>{h.at ? new Date(h.at * 1000).toLocaleDateString() : ''}</span><span>{h.action === 'repair' ? '修复清单' : `上传 ${h.uploaded || 0}${h.theme ? ' · 主题包' : ''}`}</span></div>)}
+              <div className="history-row" key={i}><strong>{h.version || 'v—'}</strong><span>{h.at ? new Date(h.at * 1000).toLocaleDateString() : ''}</span><span>{h.action === 'repair' ? '修复清单' : `上传 ${h.uploaded || 0}${h.theme && !minimal ? ' · 主题包' : ''}`}</span></div>)}
         </section>
         <section className="card"><div className="card-head"><div><span className="eyebrow">SAFE DEFAULTS</span><h2>软件如何自动决策</h2></div></div>
           <div className="safety-lines">
@@ -1607,6 +1612,8 @@ function Settings({ snap, actions }) {
                   <button className={snap.role === 'developer' ? 'active' : ''} onClick={() => actions.switchRole('developer')}>开发者</button></div></div>
             </section>
             <section className="card"><div className="section-title"><span className="eyebrow">OPERATION</span><h2>操作方式</h2></div>
+              <div className="setting-row"><div><strong>极简模式 <Hint text="开启后不显示主题包；点击预设组会直接完整替换全部枪包，和普通预设一样。" /></strong><span>不显示主题包；预设组按一个预设整体替换</span></div>
+                <button className={`switch ${s.minimal_mode !== false ? 'on' : ''}`} role="switch" aria-checked={s.minimal_mode !== false} aria-label="极简模式" onClick={() => update({ minimal_mode: !(s.minimal_mode !== false) })}><span /></button></div>
               <div className="setting-row"><div><strong>高级操作 <Hint text="打开后才看得到勾选差异、自己填版本号和发布说明这些精细选项。" /></strong><span>手动选择差异、填写版本号和发布说明；默认关闭</span></div>
                 <button className={`switch ${s.advanced_actions ? 'on' : ''}`} role="switch" aria-checked={!!s.advanced_actions} aria-label="高级操作" onClick={() => update({ advanced_actions: !s.advanced_actions })}><span /></button></div>
               {s.advanced_actions && <div className="setting-row"><div><strong>完整更新前确认</strong><span>手动模式下，批量更新前先确认差异</span></div>
@@ -1725,6 +1732,7 @@ export default function App() {
   const roleSwitchRef = useRef(false)
   const autoCheckRef = useRef('')
   const toastTimer = useRef(null)
+  const minimalMode = snap.settings?.minimal_mode !== false
 
   modalRef.current = modal
   themeModalRef.current = themeModal
@@ -2115,6 +2123,13 @@ export default function App() {
 
   const apply = useCallback(async (item) => {
     if (!item) return
+    if (snap.settings?.minimal_mode !== false) {
+      confirm('确认替换', `将应用「${item.name}」并替换 TACZ 枪包。替换前请先完全退出 Minecraft。`,
+        () => startJob('preset.apply',
+          item.group ? { name: item.name, full: true } : { name: item.name },
+          item.group ? '完整替换预设' : '一键替换'))
+      return
+    }
     if (!item.group) {
       confirm('确认替换', `将应用「${item.name}」并替换 TACZ 枪包。替换前请先完全退出 Minecraft。`,
         () => startJob('preset.apply', { name: item.name }, '一键替换'))
@@ -2135,7 +2150,7 @@ export default function App() {
         setApplyPicker({ preset: item, data })
       }
     } catch (err) { showToast(err.message, 'error') }
-  }, [confirm, startJob, showToast])
+  }, [confirm, startJob, showToast, snap.settings?.minimal_mode])
 
   const cloudDelete = useCallback((kind, id, name, path = '') => confirm('删除云端内容',
     `删除${kind === 'folder' ? '文件夹' : '文件'}「${name}」？云端删除不可恢复；玩家如果已经下载则不受影响。`,
@@ -2208,8 +2223,8 @@ export default function App() {
     } catch (err) { showToast(err.message, 'error'); throw err }
   }), [confirm, showToast])
   const sync = useCallback((name, selection) => startJob('online.sync', { name, selection }, '同步预设'), [startJob])
-  const syncAuto = useCallback((name) => startJob('online.sync.auto', { name }, '一键更新'), [startJob])
-  const publishAutoNow = useCallback((name, notes = '') => startJob('online.publish.auto', { name, notes }, '一键发布'), [startJob])
+  const syncAuto = useCallback((name) => startJob('online.sync.auto', { name, full: minimalMode }, '一键更新'), [minimalMode, startJob])
+  const publishAutoNow = useCallback((name, notes = '') => startJob('online.publish.auto', { name, notes, full: minimalMode }, '一键发布'), [minimalMode, startJob])
   const publishAuto = useCallback((name, notes = '') => {
     const preset = (snap.presets || []).find((item) => item.name === name)
     if (preset?.applied) {
@@ -2219,8 +2234,8 @@ export default function App() {
     }
     publishAutoNow(name, notes)
   }, [snap.presets, confirmMinecraft, publishAutoNow])
-  const syncAllAuto = useCallback(() => startJob('online.sync.all', {}, '一键更新全部'), [startJob])
-  const publishAllAutoNow = useCallback((notes = '') => startJob('online.publish.all', { notes }, '一键发布全部'), [startJob])
+  const syncAllAuto = useCallback(() => startJob('online.sync.all', { full: minimalMode }, '一键更新全部'), [minimalMode, startJob])
+  const publishAllAutoNow = useCallback((notes = '') => startJob('online.publish.all', { notes, full: minimalMode }, '一键发布全部'), [minimalMode, startJob])
   const publishAllAuto = useCallback((notes = '') => {
     const affected = (snap.presets || []).filter((item) => item.bound && item.applied)
     if (affected.length) {

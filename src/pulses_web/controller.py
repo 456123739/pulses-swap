@@ -349,6 +349,7 @@ class AppController:
             "online_publish_preview": bool(s.online_publish_preview),
             "advanced_actions": bool(getattr(s, "advanced_actions", False)),
             "online_confirm_full": bool(s.online_confirm_full),
+            "minimal_mode": bool(getattr(s, "minimal_mode", True)),
         }
 
     def _binding_state(self):
@@ -845,11 +846,19 @@ class AppController:
         self._rev += 1
         return {"group": details, "state": self.state()}
 
-    def _reapply_preset(self, name: str, ctx=None):
-        """按上次的主题选择恢复；没有选择或选择失效时完整加载。"""
+    def _reapply_preset(self, name: str, ctx=None, full: bool = False):
+        """按上次的主题选择恢复；没有选择或选择失效时完整加载。
+
+        full=True 用于极简模式：预设组当普通预设整体替换，不恢复旧主题选择。
+        """
         pm = self.preset_manager
         if not pm:
             return self.apply_preset(name, ctx)
+        if full:
+            try:
+                return self.apply_preset(name, ctx, full=True)
+            except TypeError:
+                return self.apply_preset(name, ctx)
         if _pm_is_group(pm, name):
             state = _pm_theme_state(pm, name)
             if state.get("mode") == "themes" and state.get("themes"):
@@ -1440,7 +1449,7 @@ class AppController:
                      current=index, total=total)
 
     @_locked
-    def sync_all_auto(self, ctx=None):
+    def sync_all_auto(self, ctx=None, full: bool = False):
         """玩家一键更新全部：所有已绑定预设逐个检查、下载、必要时替换。"""
         if self.role != "player":
             raise PermissionError("一键更新只适用于玩家身份")
@@ -1454,7 +1463,7 @@ class AppController:
                 raise RuntimeError("操作已取消")
             self._batch_phase(ctx, i, total, f"更新 {name}")
             try:
-                out = self.sync_auto(name, ctx=ctx)
+                out = self.sync_auto(name, ctx=ctx, full=full)
                 if out.get("ok") is False:
                     failed.append((name, out.get("message") or "更新未完成"))
                 elif out.get("changed"):
@@ -1473,7 +1482,7 @@ class AppController:
                 "state": self.state(), "message": message}
 
     @_locked
-    def publish_all_auto(self, ctx=None, notes: str = ""):
+    def publish_all_auto(self, ctx=None, notes: str = "", full: bool = False):
         """开发者一键发布全部：所有已绑定预设自动计划、递增版本、上传。"""
         if self.role != "developer":
             raise PermissionError("只有开发者可以发布")
@@ -1487,7 +1496,7 @@ class AppController:
                 raise RuntimeError("操作已取消")
             self._batch_phase(ctx, i, total, f"发布 {name}")
             try:
-                out = self.publish_auto(name, ctx=ctx, notes=notes)
+                out = self.publish_auto(name, ctx=ctx, notes=notes, full=full)
                 if out.get("changed"):
                     published.append(name)
                 else:
@@ -1504,7 +1513,7 @@ class AppController:
                 "state": self.state(), "message": message}
 
     @_locked
-    def sync_auto(self, name: str, ctx=None):
+    def sync_auto(self, name: str, ctx=None, full: bool = False):
         """玩家一键更新：收回已应用预设 → 检查/下载/清理 → 再自动替换。"""
         was_applied = bool(
             self.preset_manager and name in self.preset_manager.presets
@@ -1545,7 +1554,7 @@ class AppController:
                 self.add_log(f"一键更新：{message}", "SUCCESS", verbose=False)
                 self._record_op(name, True, "sync", message)
                 if detached:
-                    restored = self._reapply_preset(name, ctx)
+                    restored = self._reapply_preset(name, ctx, full=full)
                     return {"result": None, "state": restored["state"],
                             "changed": 0, "message": message}
                 return {"result": None, "state": self.state(),
@@ -1554,7 +1563,7 @@ class AppController:
             applied = False
             applied_out = {}
             if was_applied:
-                applied_out = self._reapply_preset(name, ctx)
+                applied_out = self._reapply_preset(name, ctx, full=full)
                 out["state"] = applied_out["state"]
                 applied = True
             out["applied"] = applied
@@ -1581,14 +1590,15 @@ class AppController:
             if detached:
                 # 中途失败也要把 tacz 恢复成可用状态（可能包含已下载的部分）
                 try:
-                    self._reapply_preset(name, ctx)
+                    self._reapply_preset(name, ctx, full=full)
                 except Exception as restore_exc:
                     self.add_log(f"更新失败后恢复 tacz 也失败：{restore_exc}",
                                  "ERROR")
             raise
 
     @_locked
-    def publish_auto(self, name: str, ctx=None, notes: str = "", version: str = ""):
+    def publish_auto(self, name: str, ctx=None, notes: str = "",
+                     version: str = "", full: bool = False):
         """开发者一键发布：收回已应用预设 → 自动计划/递增版本/上传 → 再应用。
 
         notes: 给玩家看的更新说明；留空时自动写“一键发布 · 上传 N 项”。
@@ -1635,7 +1645,7 @@ class AppController:
                 self.add_log(f"一键发布：{message}", "SUCCESS", verbose=False)
                 self._record_op(name, True, "publish", message)
                 if detached:
-                    restored = self._reapply_preset(name, ctx)
+                    restored = self._reapply_preset(name, ctx, full=full)
                     return {"result": None, "state": restored["state"],
                             "changed": 0, "message": message}
                 return {"result": None, "state": self.state(),
@@ -1654,7 +1664,7 @@ class AppController:
             if isinstance(result, dict) and not result.get("ok", True):
                 raise RuntimeError("发布未完成，请查看日志")
             if was_applied:
-                applied_out = self._reapply_preset(name, ctx)
+                applied_out = self._reapply_preset(name, ctx, full=full)
                 out["state"] = applied_out["state"]
             restore_note = (applied_out.get("restore_note")
                             if was_applied else "")
@@ -1672,7 +1682,7 @@ class AppController:
             self._record_op(name, False, "publish", str(exc))
             if detached:
                 try:
-                    self._reapply_preset(name, ctx)
+                    self._reapply_preset(name, ctx, full=full)
                 except Exception as restore_exc:
                     self.add_log(f"发布失败后恢复 tacz 也失败：{restore_exc}",
                                  "ERROR")
@@ -1854,7 +1864,7 @@ class AppController:
     def update_settings(self, patch: dict):
         allowed = {"animations", "online_auto_check", "online_sync_clean",
                    "online_publish_preview", "advanced_actions",
-                   "online_confirm_full", "storage_mode"}
+                   "online_confirm_full", "storage_mode", "minimal_mode"}
         for key, value in (patch or {}).items():
             if key in allowed:
                 setattr(self.settings, key, value)

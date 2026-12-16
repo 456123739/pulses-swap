@@ -74,6 +74,8 @@ class AppSettings:
         self.advanced_actions = False
         # 批量/完整更新前二次确认（高级选项；一键操作不弹确认）
         self.online_confirm_full = True
+        # 极简模式（默认开）：不展示主题包，预设组按普通预设整体替换。
+        self.minimal_mode = True
         self._settings_file: Path | None = None
 
     def bind_database(self, db_path: Path):
@@ -105,6 +107,7 @@ class AppSettings:
                     data.get('advanced_actions', False))
                 self.online_confirm_full = bool(
                     data.get('online_confirm_full', True))
+                self.minimal_mode = bool(data.get('minimal_mode', True))
             except Exception:
                 pass
 
@@ -122,7 +125,8 @@ class AppSettings:
                            'online_sync_clean_set': self.online_sync_clean_set,
                            'online_publish_preview': self.online_publish_preview,
                            'advanced_actions': self.advanced_actions,
-                           'online_confirm_full': self.online_confirm_full},
+                           'online_confirm_full': self.online_confirm_full,
+                           'minimal_mode': self.minimal_mode},
                           f, indent=2, ensure_ascii=False)
             return True
         except Exception as e:

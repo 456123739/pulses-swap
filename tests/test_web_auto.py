@@ -122,6 +122,41 @@ class AutoActionTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.ctrl.sync_auto("P")
 
+    def test_sync_auto_full_forces_full_reapply(self):
+        self.ctrl.settings.role = "player"
+        self.ctrl.online = FakeOnline(self.plan("player", diff.SKIP))
+        calls = []
+
+        def fake_apply(name, ctx=None, full=False):
+            calls.append((name, full))
+            return {"state": {"ok": True}}
+
+        self.ctrl.apply_preset = fake_apply
+        out = self.ctrl.sync_auto("P", full=True)
+        self.assertEqual(calls, [("P", True)])
+
+    def test_sync_auto_default_keeps_theme_state_path(self):
+        self.ctrl.settings.role = "player"
+        self.ctrl.online = FakeOnline(self.plan("player", diff.SKIP))
+        calls = []
+        self.ctrl._reapply_preset = lambda name, ctx=None, **kw: (
+            calls.append(kw) or {"state": {"ok": True}})
+        self.ctrl.sync_auto("P")
+        self.assertEqual(calls, [{"full": False}])
+
+    def test_publish_auto_full_forces_full_reapply(self):
+        self.ctrl.settings.role = "developer"
+        self.ctrl.online = FakeOnline(self.plan("developer", diff.SKIP))
+        calls = []
+
+        def fake_apply(name, ctx=None, full=False):
+            calls.append((name, full))
+            return {"state": {"ok": True}}
+
+        self.ctrl.apply_preset = fake_apply
+        out = self.ctrl.publish_auto("P", full=True)
+        self.assertEqual(calls, [("P", True)])
+
     def test_publish_auto_uploads_only_safe_items_and_bumps_version(self):
         self.ctrl.settings.role = "developer"
         plan = self.plan("developer", diff.UPLOAD, diff.DELETE_CLOUD,
