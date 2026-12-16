@@ -4,7 +4,7 @@
     {
       "method": "pack.open",
       "params": {
-        "path": "/tmp/pulses-ui-synthetic-gujc_bfd/模拟整合包_非真实账号"
+        "path": "/tmp/pulses-ui-synthetic-bv0c0_mq/模拟整合包_非真实账号"
       },
       "terminal": "job.done"
     },
@@ -17,7 +17,7 @@
       "params": {
         "name": "极简预设",
         "themes": [
-          "th_42d010ce"
+          "th_8fc5b3ca"
         ],
         "full": false
       },
@@ -28,7 +28,7 @@
       "params": {
         "name": "极简预设",
         "themes": [
-          "th_42d010ce"
+          "th_8fc5b3ca"
         ],
         "full": false
       },

@@ -626,8 +626,8 @@ function PresetRow({ item, selected, role, busy, onSelect, onRename, onDelete, o
       onClick={() => onSelect(item.name)}
       onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); onSelect(item.name) } }}
       onContextMenu={(e) => { e.preventDefault(); onDetails(item) }}
-      whileHover={{ scale: 1.015, y: -1 }}
-      whileTap={{ scale: 0.985 }}
+      whileHover={undefined}
+      whileTap={{ scale: 0.992 }}
       transition={SPRING}
     >
       <span className="preset-bar" aria-hidden="true" />
@@ -808,7 +808,7 @@ function ThemeManager({ preset, data, loading, error, busy, onClose, onSave, onD
         initial={{ opacity: 0, scale: 0.97, y: 10 }} animate={{ opacity: 1, scale: 1, y: 0 }}
         transition={{ type: 'spring', stiffness: 360, damping: 30 }}>
         <div className="theme-modal-head">
-          <div><span className="eyebrow">PRESET GROUP</span><h2>主题包 · {preset.name}</h2></div>
+          <div><h2>主题包 · {preset.name}</h2></div>
           <button className="icon-btn" aria-label="关闭" onClick={requestClose}><Icon name="close" /></button>
         </div>
         <div className="theme-stats">
@@ -1001,7 +1001,7 @@ function Home({ snap, actions, busy, publishNotes = '' }) {
   return (
     <div className="page home-page">
       <div className="page-head home-head">
-        <div><span className="eyebrow">WORKSPACE</span><h1>枪包预设</h1></div>
+        <div><h1>枪包预设</h1></div>
         {snap.pack.loaded
           ? <div className="pack-inline" title={snap.pack.path}>
               <span className="status-dot ready" />
@@ -1019,7 +1019,7 @@ function Home({ snap, actions, busy, publishNotes = '' }) {
             initial={animations ? { opacity: 0, y: 8 } : false} animate={{ opacity: 1, y: 0 }}
             transition={{ duration: animations ? 0.34 : 0, ease: [0.22, 1, 0.36, 1] }}>
             <div className="hero-copy">
-              <span className="eyebrow">WORKSPACE READY</span>
+              
               <div className="hero-title"><h2>把整合包拖进窗口</h2><span className="pill">自动定位 tacz</span></div>
               <p>拖入整合包文件夹后会直接创建默认预设并进入工作区；也可以手动选择目录。</p>
               <div className="hero-facts">
@@ -1036,7 +1036,7 @@ function Home({ snap, actions, busy, publishNotes = '' }) {
                   {(snap.recent || []).length > 0 && <Icon name="chevron" size={15} className="recent-chevron" />}
                 </button>
                 {recentOpen && <div className="recent-popover" role="listbox" aria-label="最近打开">
-                  <div className="recent-popover-head"><span className="eyebrow">RECENT</span><span>最近打开</span></div>
+                  <div className="recent-popover-head"><span>最近打开</span></div>
                   <div className="recent-popover-scroll">
                     {(snap.recent || []).map((r) => (
                       <button key={r.path} className="recent-open-row" role="option" onClick={() => actions.openPack(r.path)} title={r.path}>
@@ -1057,12 +1057,12 @@ function Home({ snap, actions, busy, publishNotes = '' }) {
           </motion.section>
           <div className="home-grid empty-home-grid">
             <section className="card presets-card">
-              <div className="card-head"><div><span className="eyebrow">PRESETS</span><h2>预设 <span className="count-badge">0</span></h2></div>
+              <div className="card-head"><div><h2>预设 <span className="count-badge">0</span></h2></div>
                 <button className="btn small" disabled><Icon name="plus" />新建</button></div>
               <div className="empty-list"><Icon name="folder" size={22} /><strong>导入后自动生成</strong><span>整合包里的 tacz 会被识别为第一个预设。</span></div>
             </section>
             <section className="card detail-card recent-card">
-              <div className="card-head"><div><span className="eyebrow">RECENT</span><h2>最近打开</h2></div>
+              <div className="card-head"><div><h2>最近打开</h2></div>
                 <span className="pill">{(snap.recent || []).length}</span></div>
               {(snap.recent || []).length > 0 ? <>
                 <p className="recent-hint">拖入整合包内的任意文件/文件夹也能识别；也可以直接选择最近记录。</p>
@@ -1088,7 +1088,7 @@ function Home({ snap, actions, busy, publishNotes = '' }) {
             <motion.div className="hero-copy" key={selected?.name || 'none'}
               initial={animations ? { opacity: 0, y: 5 } : false} animate={{ opacity: 1, y: 0 }}
               transition={{ duration: animations ? 0.28 : 0, ease: [0.22, 1, 0.36, 1] }}>
-              <span className="eyebrow">SELECTED PRESET</span>
+              
               <div className="hero-title">
                 <h2>{selected ? selected.name : '选择一个预设'}</h2>
                 {selected?.group && !minimal && <span className="pill group-pill">预设组 · {selected.theme_count} 个主题包</span>}
@@ -1100,12 +1100,6 @@ function Home({ snap, actions, busy, publishNotes = '' }) {
                   : (selected.applied ? '这个预设已经写入整合包。需要恢复枪包时，可以重新替换。' : '把预设里的枪包写入当前整合包，替换前会再确认一次。'))
                 : '从左侧预设列表选一个，再执行替换。'}</p>
               {!minimal && selected?.themes_outdated && <p className="auto-note warning-note">主题包已修改，重新应用后生效。<button className="text-btn" onClick={() => actions.apply(selected)}>重新应用</button></p>}
-              <div className="hero-facts">
-                <span><b>{selected?.version || '—'}</b> 版本</span>
-                <span><b>{selected?.count ?? 0}</b> 个枪包</span>
-                <span><b>{snap.online.binding?.url ? '已绑定' : '未绑定'}</b> 云端</span>
-                <span><b>{snap.settings?.online_sync_clean ? '移入回收站' : '保留'}</b> 多余文件处理策略</span>
-              </div>
             </motion.div>
             <div className="hero-actions">
               {selected?.applied
@@ -1175,7 +1169,7 @@ function Home({ snap, actions, busy, publishNotes = '' }) {
           <div className="home-grid">
             <section className="card presets-card">
               <div className="card-head">
-                <div><span className="eyebrow">PRESETS</span><h2>预设 <span className="count-badge">{snap.presets.length}</span></h2></div>
+                <div><h2>预设 <span className="count-badge">{snap.presets.length}</span></h2></div>
                 <div className="button-row"><button className="btn small ghost" onClick={() => actions.refreshPreset(snap.selected)} disabled={!snap.selected || busy}><Icon name="refresh" />刷新</button>
                   <button className="btn small" disabled={busy} onClick={() => actions.prompt('新建预设', '名称', '', (v) => actions.createPreset(v))}><Icon name="plus" />新建</button></div>
               </div>
@@ -1193,7 +1187,7 @@ function Home({ snap, actions, busy, publishNotes = '' }) {
             <motion.section className="card detail-card" key={selected?.name || 'none'}
               initial={animations ? { opacity: 0, y: 7 } : false} animate={{ opacity: 1, y: 0 }}
               transition={{ duration: animations ? 0.28 : 0, ease: [0.22, 1, 0.36, 1] }}>
-              <div className="card-head"><div><span className="eyebrow">DETAIL</span><h2>{selected?.name || '未选择'}</h2></div>
+              <div className="card-head"><div><h2>{selected?.name || '未选择'}</h2></div>
                 {selected && <span className={`pill ${selected.applied ? 'success' : ''}`}>{selected.applied ? '已应用' : '未应用'}</span>}</div>
               {selected ? <>
                 <div className="detail-row"><span>版本</span><strong>{selected.version}</strong>
@@ -1233,8 +1227,6 @@ function Home({ snap, actions, busy, publishNotes = '' }) {
                           transition={animations
                             ? { opacity: { duration: 0.28, delay: i * 0.035 }, y: { ...SPRING_SOFT, delay: i * 0.035 }, scale: SPRING_SOFT }
                             : { duration: 0 }}
-                          whileHover={animations ? { scale: 1.022, y: -1.5 } : undefined}
-                          whileTap={animations ? { scale: 0.988 } : undefined}
                           onMouseMove={(e) => {
                             if (!animations) return
                             const box = e.currentTarget.getBoundingClientRect()
@@ -1312,7 +1304,7 @@ function Manage({ snap, actions, busy, tab = 'overview', onTab, publishNotes = '
   const runAuto = () => isDeveloper ? actions.publishAllAuto() : actions.syncAllAuto()
   return (
     <div className="page manage-page">
-      <div className="page-head"><div><span className="eyebrow">GLOBAL</span><h1>管理</h1></div>
+      <div className="page-head"><div><h1>管理</h1></div>
         <div className="head-actions">
           <button className="btn ghost" onClick={actions.diagnose} disabled={!snap.online.account?.label}>网络诊断
             <Hint text="按真实顺序试一遍：账号 → 云端目录 → 分享页 → manifest；结果同时写进日志。" /></button>
@@ -1329,7 +1321,7 @@ function Manage({ snap, actions, busy, tab = 'overview', onTab, publishNotes = '
       {tab === 'cloud' ? <CloudFiles snap={snap} actions={actions} busy={busy} /> : tab === 'publish' ? (
       <div className="publish-workspace">
       <aside className="card publish-rail">
-        <div className="card-head"><div><span className="eyebrow">PRESETS</span><h2>选择预设</h2></div>
+        <div className="card-head"><div><h2>选择预设</h2></div>
           <span className="pill">{snap.presets.filter((p) => p.bound).length} 已绑定</span></div>
         <div className="publish-rail-list">
           {snap.presets.map((p) => {
@@ -1356,7 +1348,7 @@ function Manage({ snap, actions, busy, tab = 'overview', onTab, publishNotes = '
       </aside>
       <div className="publish-main">
       <section className={`card plan-card ${!plan ? 'plan-empty' : ''}`}>
-        <div className="card-head"><div><span className="eyebrow">DIFF</span>
+        <div className="card-head"><div>
           <h2>{isDeveloper ? '待上传差异' : '云端差异'} · {plan?.preset || selected?.name || '未选择'}</h2></div>
           <div className="button-row">
             {plan && <span className="pill">{plan.summary}</span>}
@@ -1424,7 +1416,7 @@ function Manage({ snap, actions, busy, tab = 'overview', onTab, publishNotes = '
       ) : (<>
       <section className="action-deck manage-action" aria-label="管理主要操作">
         <div className="action-copy">
-          <span className="eyebrow">ONE CLICK</span>
+          
           <h2>全部云端预设 · {boundCount} 个</h2>
           <p>{boundCount ? autoHint : (isDeveloper
             ? '还没有云端预设：先在左侧选一个预设，点「上传到云端」。'
@@ -1471,7 +1463,7 @@ function Manage({ snap, actions, busy, tab = 'overview', onTab, publishNotes = '
         <div className="stat"><span>发布历史</span><strong>{(snap.online.binding?.history || []).length}</strong><small>最近记录</small></div>
       </div>
       <section className="card recent-ops">
-        <div className="card-head"><div><span className="eyebrow">ACTIVITY</span><h2>最近操作</h2></div>
+        <div className="card-head"><div><h2>最近操作</h2></div>
           <div className="button-row">
             <span className={`pill ${snap.presets.some((p) => (p.last_op && p.last_op.ok === false) || (p.needs_update && (!minimal || actionCount(p, snap.role) > 0))) ? 'warning' : ''}`}>
               {snap.presets.filter((p) => (p.last_op && p.last_op.ok === false) || (p.needs_update && (!minimal || actionCount(p, snap.role) > 0))).length} 个预设待处理</span>
@@ -1491,7 +1483,7 @@ function Manage({ snap, actions, busy, tab = 'overview', onTab, publishNotes = '
           ))}
       </section>
       <section className="card preset-cloud-table">
-        <div className="card-head"><div><span className="eyebrow">PRESETS</span><h2>预设与云端</h2></div>
+        <div className="card-head"><div><h2>预设与云端</h2></div>
           <span className="pill">{snap.presets.filter((p) => p.bound).length} 个已绑定</span></div>
         <div className="pct-row pct-head"><span>预设</span><span>本地版本</span><span>状态</span><span>检查结果</span><span>操作</span></div>
         {snap.presets.map((p) => (
@@ -1518,7 +1510,7 @@ function Manage({ snap, actions, busy, tab = 'overview', onTab, publishNotes = '
       </section>
       <div className="manage-grid">
         <section className="card">
-          <div className="card-head"><div><span className="eyebrow">ACCOUNT</span><h2>{snap.online.account?.label || '未登录'}</h2></div>
+          <div className="card-head"><div><h2>{snap.online.account?.label || '未登录'}</h2></div>
             <span className={`pill ${isDeveloper ? 'success' : ''}`}>{isDeveloper ? '开发者' : '玩家'}</span></div>
           <p className="muted">{snap.online.available ? '蓝奏云在线模块已就绪' : '在线模块未加载（可离线使用本地预设；需要云端功能请查看日志）'}</p>
           {quota && <div className="quota-box inline"><div className="quota-head"><span>云端容量</span><span>{quota.used_text} / {quota.total_text}</span></div>
@@ -1528,7 +1520,7 @@ function Manage({ snap, actions, busy, tab = 'overview', onTab, publishNotes = '
           </div>
         </section>
         <section className="card">
-          <div className="card-head"><div><span className="eyebrow">CLOUD</span><h2>云端来源</h2></div></div>
+          <div className="card-head"><div><h2>云端来源</h2></div></div>
           {selected ? <>
             {isDeveloper && !selectedBound && <div className="create-cloud-panel">
               <div><strong>这个预设还没有云端副本</strong><span>自动创建 /PulsesSwap/{selected.name}，上传后生成分享链接。</span></div>
@@ -1568,13 +1560,13 @@ function Manage({ snap, actions, busy, tab = 'overview', onTab, publishNotes = '
         </section>
       </div>
       <div className="manage-lower">
-        <section className="card"><div className="card-head"><div><span className="eyebrow">HISTORY</span><h2>发布历史</h2></div></div>
+        <section className="card"><div className="card-head"><div><h2>发布历史</h2></div></div>
           {(snap.online.binding?.history || []).length === 0
             ? <p className="muted pad">还没有发布记录</p>
             : (snap.online.binding.history || []).slice(0, 4).map((h, i) =>
               <div className="history-row" key={i}><strong>{h.version || 'v—'}</strong><span>{h.at ? new Date(h.at * 1000).toLocaleDateString() : ''}</span><span>{h.action === 'repair' ? '修复清单' : `上传 ${h.uploaded || 0}${h.theme && !minimal ? ' · 主题包' : ''}`}</span></div>)}
         </section>
-        <section className="card"><div className="card-head"><div><span className="eyebrow">SAFE DEFAULTS</span><h2>软件如何自动决策</h2></div></div>
+        <section className="card"><div className="card-head"><div><h2>软件如何自动决策</h2></div></div>
           <div className="safety-lines">
             <div><strong>{isDeveloper ? '只上传变更' : '只下载必要项'}</strong><span>{isDeveloper ? '不会自动删除云端多余文件' : '删除本地多余项会进入回收站'}</span></div>
             <div><strong>自动版本</strong><span>{isDeveloper ? '在当前云端版本上递增补丁号' : '使用云端 manifest 的稳定版本'}</span></div>
@@ -1593,7 +1585,7 @@ function Settings({ snap, actions }) {
   const update = (patch) => actions.updateSettings(patch)
   return (
     <div className="page settings-page">
-      <div className="page-head"><div><span className="eyebrow">PREFERENCES</span><h1>设置</h1></div>
+      <div className="page-head"><div><h1>设置</h1></div>
         <span className="pill">{snap.pack.loaded ? snap.pack.name : '未加载整合包'}</span></div>
       <div className="settings-layout">
         <div className="settings-main">
@@ -1602,16 +1594,16 @@ function Settings({ snap, actions }) {
               <button key={key} role="tab" aria-selected={tab === key} className={tab === key ? 'active' : ''} onClick={() => setTab(key)}>{label}</button>)}
           </div>
           {tab === 'general' && <div className="settings-stack">
-            <section className="card"><div className="section-title"><span className="eyebrow">APPEARANCE</span><h2>外观与动效</h2></div>
+            <section className="card"><div className="section-title"><h2>外观与动效</h2></div>
               <div className="setting-row"><div><strong>界面动画 <Hint text="关掉后页面切换、弹窗都是瞬间到位，配置低的电脑更顺。" /></strong><span>关闭后所有过渡一帧到位</span></div>
                 <button className={`switch ${s.animations ? 'on' : ''}`} role="switch" aria-checked={!!s.animations} aria-label="界面动画" onClick={() => update({ animations: !s.animations })}><span /></button></div>
             </section>
-            <section className="card"><div className="section-title"><span className="eyebrow">IDENTITY</span><h2>身份</h2></div>
+            <section className="card"><div className="section-title"><h2>身份</h2></div>
               <div className="setting-row"><div><strong>用户身份 <Hint text="开发者能上传/发布预设；玩家只能下载和替换。切身份不会丢数据。" /></strong><span>开发者可以发布到云端</span></div>
                 <div className="segmented"><button className={snap.role === 'player' ? 'active' : ''} onClick={() => actions.switchRole('player')}>玩家</button>
                   <button className={snap.role === 'developer' ? 'active' : ''} onClick={() => actions.switchRole('developer')}>开发者</button></div></div>
             </section>
-            <section className="card"><div className="section-title"><span className="eyebrow">OPERATION</span><h2>操作方式</h2></div>
+            <section className="card"><div className="section-title"><h2>操作方式</h2></div>
               <div className="setting-row"><div><strong>极简模式 <Hint text="开启后不显示主题包；点击预设组会直接完整替换全部枪包，和普通预设一样。" /></strong><span>不显示主题包；预设组按一个预设整体替换</span></div>
                 <button className={`switch ${s.minimal_mode !== false ? 'on' : ''}`} role="switch" aria-checked={s.minimal_mode !== false} aria-label="极简模式" onClick={() => update({ minimal_mode: !(s.minimal_mode !== false) })}><span /></button></div>
               <div className="setting-row"><div><strong>高级操作 <Hint text="打开后才看得到勾选差异、自己填版本号和发布说明这些精细选项。" /></strong><span>手动选择差异、填写版本号和发布说明；默认关闭</span></div>
@@ -1619,7 +1611,7 @@ function Settings({ snap, actions }) {
               {s.advanced_actions && <div className="setting-row"><div><strong>完整更新前确认</strong><span>手动模式下，批量更新前先确认差异</span></div>
                 <button className={`switch ${s.online_confirm_full ? 'on' : ''}`} role="switch" aria-checked={!!s.online_confirm_full} aria-label="完整更新前确认" onClick={() => update({ online_confirm_full: !s.online_confirm_full })}><span /></button></div>}
             </section>
-            <section className="card"><div className="section-title"><span className="eyebrow">SYNC</span><h2>同步偏好</h2></div>
+            <section className="card"><div className="section-title"><h2>同步偏好</h2></div>
               <div className="setting-row"><div><strong>启动时检查更新 <Hint text="打开软件时顺手看一眼云端有没有新版；只检查，不会自动下载。" /></strong><span>只检查，不下载；15 分钟内不重复</span></div>
                 <button className={`switch ${s.online_auto_check ? 'on' : ''}`} role="switch" aria-checked={!!s.online_auto_check} aria-label="启动时检查更新" onClick={() => update({ online_auto_check: !s.online_auto_check })}><span /></button></div>
               <div className="setting-row"><div><strong>完全同步 <Hint text="开：云端没有的本地枪包会被删到回收站。关：本地多的文件保留不动。" /></strong><span>本地多余项进入回收站；一键更新会按此设置处理</span></div>
@@ -1628,7 +1620,7 @@ function Settings({ snap, actions }) {
                 <button className="btn small ghost" onClick={actions.clearCache}>清理缓存</button></div>
             </section>
           </div>}
-          {tab === 'database' && <section className="card"><div className="section-title"><span className="eyebrow">STORAGE</span><h2>数据库</h2></div>
+          {tab === 'database' && <section className="card"><div className="section-title"><h2>数据库</h2></div>
             <div className="info-block"><span>当前数据库</span><strong title={snap.database || ''}>{snap.database || '默认位置'}</strong></div>
             <div className="info-block"><span>存储模式</span><strong>{s.storage_mode === 'merged' ? '合并存储' : '隔离存储'}</strong></div>
             <p className="muted">切换整合包时会自动绑定对应数据库；旧版 FGC_database 会在启动时迁移。</p>
@@ -1642,12 +1634,12 @@ function Settings({ snap, actions }) {
           </section>}
         </div>
         <aside className="settings-side">
-          <section className="card"><span className="eyebrow">CURRENT</span><h2>当前工作区</h2>
+          <section className="card"><h2>当前工作区</h2>
             <div className="info-block"><span>整合包</span><strong>{snap.pack.name || '未选择'}</strong></div>
             <div className="info-block"><span>预设</span><strong>{snap.selected || '未选择'}</strong></div>
             <div className="info-block"><span>身份</span><strong>{snap.role === 'developer' ? '开发者' : '玩家'}</strong></div>
           </section>
-          <section className="card"><span className="eyebrow">SHORTCUTS</span><h2>快捷键</h2>
+          <section className="card"><h2>快捷键</h2>
             <div className="key-row"><span>快速切换页面</span><kbd>Ctrl 1-4</kbd></div>
             <div className="key-row"><span>关闭弹窗</span><kbd>Esc</kbd></div>
             <div className="key-row"><span>确认操作</span><kbd>Enter</kbd></div>
@@ -1665,34 +1657,34 @@ function LogPage({ logs, snap, onClear }) {
   const snapVersion = snap?.version || '3.0.0'
   const roleLabel = snap?.role === 'developer' ? '开发者' : '玩家'
   return <div className="page log-page">
-    <div className="page-head"><div><span className="eyebrow">RUNTIME</span><h1>日志</h1></div>
+    <div className="page-head"><div><h1>日志</h1></div>
       <div className="button-row"><span className="pill">{logs.length} 条记录</span>
         <button className="btn ghost small" disabled={!logs.length} onClick={onClear}>清空</button></div></div>
     <div className="log-layout">
-      <section className="card log-card" aria-live="polite">{visible.length === 0 ? <div className="empty"><div className="empty-orbit" /><h3>{filter ? '这个级别还没有记录' : '暂无日志'}</h3><p>操作后这里会实时显示运行记录</p></div> : visible.map((l, i) =>
+      <section className={`card log-card${visible.length ? ' has-logs' : ''}`} aria-live="polite">{visible.length === 0 ? <div className="empty"><div className="empty-orbit" /><h3>{filter ? '这个级别还没有记录' : '暂无日志'}</h3><p>操作后这里会实时显示运行记录</p></div> : visible.map((l, i) =>
         <div className="log-line" key={`${l.time}-${i}`}><span className={`log-level ${l.level}`}>{l.level}</span><span className="log-time">{l.time}</span><span>{l.message}</span></div>)}
       </section>
       <aside className="log-side">
-        <section className="card"><span className="eyebrow">SUMMARY</span><h2>级别统计</h2>
+        <section className="card"><h2>级别统计</h2>
           <div className="log-counts">{[['SUCCESS', '成功'], ['INFO', '信息'], ['WARNING', '警告'], ['ERROR', '错误']].map(([key, label]) =>
             <div className="log-count" key={key}><span>{label}</span><strong>{counts[key] || 0}</strong></div>)}</div>
         </section>
-        <section className="card"><span className="eyebrow">TIP</span><h2>日志说明</h2>
+        <section className="card"><h2>日志说明</h2>
           <p className="muted small-copy">日志实时推送；完整日志包含文件扫描、云端请求和同步细节。出错时先看最后一条 ERROR。</p>
         </section>
       </aside>
     </div>
     <div className="log-lower">
-      <section className="card"><span className="eyebrow">ENVIRONMENT</span><h2>运行环境</h2>
+      <section className="card"><h2>运行环境</h2>
         <div className="info-block"><span>版本</span><strong>v{snapVersion}</strong></div>
         <div className="info-block"><span>身份</span><strong>{roleLabel}</strong></div>
         <div className="info-block"><span>日志条数</span><strong>{logs.length}</strong></div>
       </section>
-      <section className="card"><span className="eyebrow">RECENT</span><h2>最近记录</h2>
+      <section className="card"><h2>最近记录</h2>
         {logs.slice(-3).reverse().map((l, i) => <div className="mini-log" key={i}><span>{l.time}</span>{l.message}</div>)}
         {logs.length === 0 && <p className="muted">暂无记录</p>}
       </section>
-      <section className="card"><span className="eyebrow">FILTER</span><h2>快速筛选</h2>
+      <section className="card"><h2>快速筛选</h2>
         <p className="muted small-copy">完整日志会包含 INFO 细节；日常只需关注 SUCCESS / WARNING / ERROR。</p>
         <div className="filter-chips">
           <button className={`chip success ${filter === 'SUCCESS' ? 'active' : ''}`} aria-pressed={filter === 'SUCCESS'} onClick={() => setFilter(filter === 'SUCCESS' ? null : 'SUCCESS')}>成功 {counts.SUCCESS || 0}</button>
@@ -2376,12 +2368,12 @@ export default function App() {
       if (!animate) { setSnap(state); }
       else {
         // 至少让渐变铺开，再在覆盖层下换主题
-        await new Promise((r) => setTimeout(r, 320))
+        await new Promise((r) => setTimeout(r, 220))
         setSnap(state)
         setCover((s) => ({ ...s, phase: 'role-hold', note: `已切换为${label}` }))
-        await new Promise((r) => setTimeout(r, 380))
+        await new Promise((r) => setTimeout(r, 220))
         setCover((s) => ({ ...s, phase: 'role-reveal' }))
-        await new Promise((r) => setTimeout(r, 520))
+        await new Promise((r) => setTimeout(r, 300))
         setCover({ active: false, phase: 'idle' })
       }
       showToast(role === 'developer' ? '已切换为开发者' : '已切换为玩家', 'success')

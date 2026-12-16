@@ -1,6 +1,6 @@
 {
   "synthetic": false,
-  "cloudPath": "/PulsesSwap/_pulses_ui_test_20261216113312",
+  "cloudPath": "/PulsesSwap/_pulses_ui_test_20261216133324",
   "steps": [
     {
       "operation": "real login",
@@ -9,7 +9,7 @@
     {
       "operation": "real batch publish",
       "files": 3,
-      "elapsed_ms": 12789,
+      "elapsed_ms": 12554,
       "bound": true
     }
   ],
@@ -17,7 +17,7 @@
   "cleanup": {
     "ok": true,
     "deleted": 4,
-    "folder": "_pulses_ui_test_20261216113312"
+    "folder": "_pulses_ui_test_20261216133324"
   },
   "pageErrors": []
 }
